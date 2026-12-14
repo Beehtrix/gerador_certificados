@@ -292,7 +292,6 @@ def ajustar_larguras_participantes_palestra(planilha) -> None:
     todos os títulos do cabeçalho em uma única linha (sem quebra de linha)
     e sem cortar informações das células.
     """
-    planilha.row_dimensions[1].height = 24
     alinh_cab = Alignment(horizontal="center", vertical="center", wrap_text=False)
 
     for col_idx in range(1, planilha.max_column + 1):

@@ -220,6 +220,7 @@ class TestPalestrasCore(TempDirTestCase):
 
         # Verifica larguras compactas sem quebra de linha no cabeçalho e sem corte de texto na aba Participantes
         ws_part_f = wb_f["Participantes"]
+        self.assertIsNone(ws_part_f.row_dimensions[1].height)
         widths_part = {}
         for col_idx in range(1, ws_part_f.max_column + 1):
             cel_cab = ws_part_f.cell(row=1, column=col_idx)
@@ -259,6 +260,10 @@ class TestPalestrasCore(TempDirTestCase):
         ws_uorg_f = wb_f["Participação por UORG"]
         for r in range(1, ws_uorg_f.max_row + 1):
             self.assertIsNone(ws_uorg_f.row_dimensions[r].height)
+            for c in range(1, ws_uorg_f.max_column + 1):
+                b = ws_uorg_f.cell(row=r, column=c).border
+                for lado in (b.left, b.right, b.top, b.bottom):
+                    self.assertIsNone(lado.style if lado is not None else None)
 
         ws_info_f = wb_f["Informações da Palestra"]
         itens_info = {ws_info_f.cell(r, 1).value for r in range(2, ws_info_f.max_row + 1)}

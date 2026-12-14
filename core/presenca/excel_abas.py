@@ -4,7 +4,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Border, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from core.presenca.excel_helpers import (
@@ -728,7 +728,9 @@ def formatar_aba_indicadores_palestra(planilha, estilos, workbook=None, mapa_cac
 
 def formatar_aba_uorg_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
     """Formata a aba 'Participação por UORG' da Palestra com fórmulas dinâmicas."""
-    borda = borda_fina_cinza()
+    sem_borda = Border()
+    for col_idx in range(1, planilha.max_column + 1):
+        planilha.cell(row=1, column=col_idx).border = sem_borda
 
     cabs = listar_cabecalhos(planilha)
     col_uorg_dest = encontrar_coluna(cabs, exatos=("UORG",), default="A") or "A"
@@ -752,7 +754,7 @@ def formatar_aba_uorg_palestra(planilha, estilos, workbook=None, mapa_cacheados=
         for col_idx in range(1, planilha.max_column + 1):
             cel = planilha.cell(row=num_linha, column=col_idx)
             cel.fill = cor_fundo
-            cel.border = borda
+            cel.border = sem_borda
             cel.alignment = alinhamento_esquerda() if col_idx == 1 else alinhamento_central()
 
         if workbook is not None and "Participantes" in workbook.sheetnames:
