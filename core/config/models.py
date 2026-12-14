@@ -15,6 +15,10 @@ from core.config.parsers import normalizar_lista_emails
 CURRENT_CURSO_SCHEMA_VERSION = 1
 CURRENT_APP_SCHEMA_VERSION = 1
 
+TIPO_EVENTO_CURSO = "curso"
+TIPO_EVENTO_PALESTRA = "palestra"
+TIPOS_EVENTO_VALIDOS = (TIPO_EVENTO_CURSO, TIPO_EVENTO_PALESTRA)
+
 DEFAULT_LOCAL_EMISSAO = "Brasília — DF"
 DEFAULT_ASSUNTO_EMAIL = "Certificado - Curso {nome_curso}"
 DEFAULT_CORPO_EMAIL = (
@@ -88,6 +92,9 @@ class CursoConfig:
     schema_version: int = CURRENT_CURSO_SCHEMA_VERSION
     id_curso: str = ""
     nome_do_curso: str = ""
+    tipo_evento: str = TIPO_EVENTO_CURSO
+    palestrante: str = ""
+    observacoes: str = ""
     carga_horaria: float = 0.0
     custo_total_em_reais: float = 0.0
     data_inicio: str = ""
@@ -109,6 +116,11 @@ class CursoConfig:
     criado_em: str = ""
     atualizado_em: str = ""
 
+    @property
+    def eh_palestra(self) -> bool:
+        """Indica se o registro representa uma palestra de encontro único."""
+        return self.tipo_evento == TIPO_EVENTO_PALESTRA
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
@@ -117,11 +129,16 @@ class CursoConfig:
         encontros_raw = data.get("encontros") or []
         justificativas_raw = data.get("justificativas") or []
         campos_manuais = data.get("campos_editados_manualmente") or []
+        tipo_raw = str(data.get("tipo_evento", TIPO_EVENTO_CURSO) or TIPO_EVENTO_CURSO).strip().lower()
+        tipo_evento = tipo_raw if tipo_raw in TIPOS_EVENTO_VALIDOS else TIPO_EVENTO_CURSO
 
         return cls(
             schema_version=int(data.get("schema_version", CURRENT_CURSO_SCHEMA_VERSION) or CURRENT_CURSO_SCHEMA_VERSION),
             id_curso=str(data.get("id_curso", "")).strip(),
             nome_do_curso=str(data.get("nome_do_curso", "")).strip(),
+            tipo_evento=tipo_evento,
+            palestrante=str(data.get("palestrante", "")).strip(),
+            observacoes=str(data.get("observacoes", "")).strip(),
             carga_horaria=float(data.get("carga_horaria", 0.0) or 0.0),
             custo_total_em_reais=float(data.get("custo_total_em_reais", 0.0) or 0.0),
             data_inicio=str(data.get("data_inicio", "")).strip(),
@@ -151,6 +168,7 @@ class AppConfig:
 
     schema_version: int = CURRENT_APP_SCHEMA_VERSION
     ultimo_curso_id: str = ""
+    ultimo_tipo_evento: str = TIPO_EVENTO_CURSO
     servidores_nome_original: str = ""
     modelo_nome_original: str = ""
     modelo_arquivo: str = ""
@@ -160,9 +178,12 @@ class AppConfig:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AppConfig":
+        tipo_raw = str(data.get("ultimo_tipo_evento", TIPO_EVENTO_CURSO) or TIPO_EVENTO_CURSO).strip().lower()
+        ultimo_tipo = tipo_raw if tipo_raw in TIPOS_EVENTO_VALIDOS else TIPO_EVENTO_CURSO
         return cls(
             schema_version=int(data.get("schema_version", CURRENT_APP_SCHEMA_VERSION) or CURRENT_APP_SCHEMA_VERSION),
             ultimo_curso_id=str(data.get("ultimo_curso_id", "")).strip(),
+            ultimo_tipo_evento=ultimo_tipo,
             servidores_nome_original=str(data.get("servidores_nome_original", "")).strip(),
             modelo_nome_original=str(data.get("modelo_nome_original", "")).strip(),
             modelo_arquivo=str(data.get("modelo_arquivo", "")).strip(),

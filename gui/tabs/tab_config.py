@@ -87,11 +87,11 @@ class TabConfigWidget(QWidget):
         gerais_v.setSpacing(6)
 
         topo_g = QHBoxLayout()
-        lbl_g = QLabel("Dados Gerais e Emissão do Certificado")
-        lbl_g.setProperty("class", "SectionHeader")
+        self.lbl_g = QLabel("Dados Gerais e Emissão do Certificado")
+        self.lbl_g.setProperty("class", "SectionHeader")
         self.btn_recalcular_vars = QPushButton("Recalcular pelos CSVs")
         self.btn_recalcular_vars.clicked.connect(self._ao_recalcular)
-        topo_g.addWidget(lbl_g, 1)
+        topo_g.addWidget(self.lbl_g, 1)
         topo_g.addWidget(self.btn_recalcular_vars)
         gerais_v.addLayout(topo_g)
 
@@ -126,28 +126,60 @@ class TabConfigWidget(QWidget):
         )
         self.txt_data_inicio.editingFinished.connect(self._ao_finalizar_data_inicio)
 
-        datas_row.addWidget(QLabel("Início:"))
+        self.lbl_data_ini = QLabel("Início:")
+        self.lbl_data_fim = QLabel("Fim:")
+        self.lbl_data_emi = QLabel("Emissão:")
+
+        datas_row.addWidget(self.lbl_data_ini)
         datas_row.addWidget(self.txt_data_inicio, 1)
-        datas_row.addWidget(QLabel("Fim:"))
+        datas_row.addWidget(self.lbl_data_fim)
         datas_row.addWidget(self.txt_data_fim, 1)
-        datas_row.addWidget(QLabel("Emissão:"))
+        datas_row.addWidget(self.lbl_data_emi)
         datas_row.addWidget(self.txt_data_emissao, 1)
+        self._espacador_data_palestra = QWidget()
+        self._espacador_data_palestra.setVisible(False)
+        datas_row.addWidget(self._espacador_data_palestra, 2)
 
         self.txt_local_emissao = QLineEdit()
         self.txt_nome_curso.editingFinished.connect(self._ao_finalizar_nome_curso)
 
-        grid_g.addWidget(QLabel("Nome oficial do curso:"), 0, 0)
+        self.lbl_palestrante = QLabel("Palestrante:")
+        self.txt_palestrante = QLineEdit()
+        self.txt_palestrante.setPlaceholderText("Ex: Maria Silva — SGP/ANM (opcional)")
+
+        self.lbl_observacoes = QLabel("Tema / observação:")
+        self.txt_observacoes = QLineEdit()
+        self.txt_observacoes.setPlaceholderText("Tema central, público-alvo ou observação para o relatório (opcional)")
+
+        self.lbl_nome_campo = QLabel("Nome oficial do curso:")
+        self.lbl_carga_campo = QLabel("Carga horária total:")
+        self.lbl_custo_campo = QLabel("Custo total:")
+        self.lbl_local_emissao = QLabel("Local de emissão:")
+        self.lbl_datas_campo = QLabel("Datas do curso:")
+
+        grid_g.addWidget(self.lbl_nome_campo, 0, 0)
         grid_g.addWidget(self.txt_nome_curso, 0, 1, 1, 5)
 
-        grid_g.addWidget(QLabel("Carga horária total:"), 1, 0)
+        grid_g.addWidget(self.lbl_carga_campo, 1, 0)
         grid_g.addWidget(self.spin_carga_horaria, 1, 1)
-        grid_g.addWidget(QLabel("Custo total:"), 1, 2)
+        grid_g.addWidget(self.lbl_custo_campo, 1, 2)
         grid_g.addWidget(self.spin_custo_total, 1, 3)
-        grid_g.addWidget(QLabel("Local de emissão:"), 1, 4)
+        grid_g.addWidget(self.lbl_local_emissao, 1, 4)
         grid_g.addWidget(self.txt_local_emissao, 1, 5)
 
-        grid_g.addWidget(QLabel("Datas do curso:"), 2, 0)
+        grid_g.addWidget(self.lbl_datas_campo, 2, 0)
         grid_g.addLayout(datas_row, 2, 1, 1, 5)
+
+        grid_g.addWidget(self.lbl_palestrante, 3, 0)
+        grid_g.addWidget(self.txt_palestrante, 3, 1, 1, 5)
+        grid_g.addWidget(self.lbl_observacoes, 4, 0)
+        grid_g.addWidget(self.txt_observacoes, 4, 1, 1, 5)
+
+        self.lbl_palestrante.setVisible(False)
+        self.txt_palestrante.setVisible(False)
+        self.lbl_observacoes.setVisible(False)
+        self.txt_observacoes.setVisible(False)
+
         grid_g.setColumnStretch(5, 1)
         gerais_v.addLayout(grid_g)
 
@@ -157,6 +189,8 @@ class TabConfigWidget(QWidget):
 
         for sinal_campo in (
             self.txt_nome_curso.textChanged,
+            self.txt_palestrante.textChanged,
+            self.txt_observacoes.textChanged,
             self.spin_carga_horaria.valueChanged,
             self.spin_custo_total.valueChanged,
             self.txt_data_inicio.textChanged,
@@ -175,13 +209,13 @@ class TabConfigWidget(QWidget):
         crit_v.setContentsMargins(14, 9, 14, 9)
         crit_v.setSpacing(6)
 
-        lbl_c = QLabel("Critérios de Aprovação")
-        lbl_c.setProperty("class", "SectionHeader")
-        crit_v.addWidget(lbl_c)
+        self.lbl_c = QLabel("Critérios de Aprovação")
+        self.lbl_c.setProperty("class", "SectionHeader")
+        crit_v.addWidget(self.lbl_c)
 
-        grid_c = QGridLayout()
-        grid_c.setHorizontalSpacing(18)
-        grid_c.setVerticalSpacing(4)
+        self.grid_c = QGridLayout()
+        self.grid_c.setHorizontalSpacing(18)
+        self.grid_c.setVerticalSpacing(4)
 
         self.spin_pct_carga = SpinBoxSemScroll()
         self.spin_pct_carga.setRange(0, 100)
@@ -201,21 +235,24 @@ class TabConfigWidget(QWidget):
         self.spin_tempo_min.setFixedWidth(104)
         self.spin_tempo_min.setToolTip("Tempo mínimo na reunião para contabilizar presença naquele encontro.")
 
+        self.lbl_carga_min_titulo = QLabel("Carga mínima:")
         col0_topo = QHBoxLayout()
         col0_topo.setSpacing(6)
-        col0_topo.addWidget(QLabel("Carga mínima:"))
+        col0_topo.addWidget(self.lbl_carga_min_titulo)
         col0_topo.addWidget(self.spin_pct_carga)
         col0_topo.addStretch(1)
 
+        self.lbl_freq_min_titulo = QLabel("Frequência mínima:")
         col1_topo = QHBoxLayout()
         col1_topo.setSpacing(6)
-        col1_topo.addWidget(QLabel("Frequência mínima:"))
+        col1_topo.addWidget(self.lbl_freq_min_titulo)
         col1_topo.addWidget(self.spin_pct_encontros)
         col1_topo.addStretch(1)
 
+        self.lbl_perm_titulo = QLabel("Permanência mínima/encontro:")
         col2_topo = QHBoxLayout()
         col2_topo.setSpacing(6)
-        col2_topo.addWidget(QLabel("Permanência mínima/encontro:"))
+        col2_topo.addWidget(self.lbl_perm_titulo)
         col2_topo.addWidget(self.spin_tempo_min)
         col2_topo.addStretch(1)
 
@@ -233,16 +270,16 @@ class TabConfigWidget(QWidget):
             lbl_exp.setStyleSheet("color: #475569; font-size: 8.3pt;")
             lbl_exp.setWordWrap(True)
 
-        grid_c.addLayout(col0_topo, 0, 0)
-        grid_c.addLayout(col1_topo, 0, 1)
-        grid_c.addLayout(col2_topo, 0, 2)
-        grid_c.addWidget(self.lbl_exp_carga, 1, 0, Qt.AlignmentFlag.AlignTop)
-        grid_c.addWidget(self.lbl_exp_freq, 1, 1, Qt.AlignmentFlag.AlignTop)
-        grid_c.addWidget(self.lbl_exp_perm, 1, 2, Qt.AlignmentFlag.AlignTop)
-        grid_c.setColumnStretch(0, 1)
-        grid_c.setColumnStretch(1, 1)
-        grid_c.setColumnStretch(2, 1)
-        crit_v.addLayout(grid_c)
+        self.grid_c.addLayout(col0_topo, 0, 0)
+        self.grid_c.addLayout(col1_topo, 0, 1)
+        self.grid_c.addLayout(col2_topo, 0, 2)
+        self.grid_c.addWidget(self.lbl_exp_carga, 1, 0, Qt.AlignmentFlag.AlignTop)
+        self.grid_c.addWidget(self.lbl_exp_freq, 1, 1, Qt.AlignmentFlag.AlignTop)
+        self.grid_c.addWidget(self.lbl_exp_perm, 1, 2, Qt.AlignmentFlag.AlignTop)
+        self.grid_c.setColumnStretch(0, 1)
+        self.grid_c.setColumnStretch(1, 1)
+        self.grid_c.setColumnStretch(2, 1)
+        crit_v.addLayout(self.grid_c)
 
         for spin_c in (self.spin_pct_carga, self.spin_pct_encontros, self.spin_tempo_min):
             spin_c.valueChanged.connect(self._atualizar_validacao_campos)
@@ -265,10 +302,10 @@ class TabConfigWidget(QWidget):
         topo_ign.addWidget(self.lbl_qtd_ignorados)
         ign_v.addLayout(topo_ign)
 
-        lbl_ign = QLabel("Organizadores, instrutores e apoio técnico que não devem entrar na apuração ou receber certificado.")
-        lbl_ign.setProperty("class", "MutedText")
-        lbl_ign.setWordWrap(True)
-        ign_v.addWidget(lbl_ign)
+        self.lbl_ign = QLabel("Organizadores, instrutores e apoio técnico que não devem entrar na apuração ou receber certificado.")
+        self.lbl_ign.setProperty("class", "MutedText")
+        self.lbl_ign.setWordWrap(True)
+        ign_v.addWidget(self.lbl_ign)
 
         self.txt_ignorar_emails = ListaEmailsIgnoradosWidget()
         self.txt_ignorar_emails.definir_fornecedor_participantes(self._listar_participantes_das_listas)
@@ -307,13 +344,78 @@ class TabConfigWidget(QWidget):
     def _listar_participantes_das_listas(self) -> List[Dict[str, object]]:
         return listar_participantes_conhecidos_curso(self._pasta_curso, raiz=self._raiz_dados)
 
+    def _aplicar_modo_formulario(self, eh_palestra: bool) -> None:
+        """Alterna rótulos e visibilidade de campos entre Curso e Palestra."""
+        widgets_so_curso = (
+            self.lbl_local_emissao,
+            self.txt_local_emissao,
+            self.lbl_data_ini,
+            self.lbl_data_fim,
+            self.txt_data_fim,
+            self.lbl_data_emi,
+            self.txt_data_emissao,
+            self.lbl_carga_min_titulo,
+            self.spin_pct_carga,
+            self.lbl_exp_carga,
+            self.lbl_freq_min_titulo,
+            self.spin_pct_encontros,
+            self.lbl_exp_freq,
+        )
+        for w in widgets_so_curso:
+            w.setVisible(not eh_palestra)
+
+        for w in (self.lbl_palestrante, self.txt_palestrante, self.lbl_observacoes, self.txt_observacoes):
+            w.setVisible(eh_palestra)
+
+        self._espacador_data_palestra.setVisible(eh_palestra)
+        self.txt_data_inicio.setMaximumWidth(210 if eh_palestra else 16777215)
+        self.grid_c.setHorizontalSpacing(0 if eh_palestra else 18)
+        self.grid_c.setColumnStretch(0, 0 if eh_palestra else 1)
+        self.grid_c.setColumnStretch(1, 0 if eh_palestra else 1)
+        self.grid_c.setColumnStretch(2, 1)
+
+        if eh_palestra:
+            self.lbl_g.setText("Dados da Palestra")
+            self.btn_recalcular_vars.setText("Recalcular pelo CSV")
+            self.lbl_nome_campo.setText("Nome da palestra:")
+            self.lbl_carga_campo.setText("Duração prevista:")
+            self.lbl_datas_campo.setText("Data da palestra:")
+            self.lbl_c.setText("Critério de Permanência")
+            self.lbl_perm_titulo.setText("Permanência mínima:")
+            self.lbl_exp_perm.setText(
+                "Tempo mínimo dentro da reunião para classificar como participante válido ('Presente') "
+                "em vez de 'Tempo insuficiente'."
+            )
+            self.lbl_ign.setText(
+                "Palestrante, mediadores, organizadores e apoio técnico que não devem entrar na apuração."
+            )
+            self.btn_avancar.setText("Avançar para Relatório de Desempenho →")
+        else:
+            self.lbl_g.setText("Dados Gerais e Emissão do Certificado")
+            self.btn_recalcular_vars.setText("Recalcular pelos CSVs")
+            self.lbl_nome_campo.setText("Nome oficial do curso:")
+            self.lbl_carga_campo.setText("Carga horária total:")
+            self.lbl_datas_campo.setText("Datas do curso:")
+            self.lbl_c.setText("Critérios de Aprovação")
+            self.lbl_perm_titulo.setText("Permanência mínima/encontro:")
+            self.lbl_exp_perm.setText(
+                "Tempo mínimo dentro da reunião para que o comparecimento conte como presença no encontro."
+            )
+            self.lbl_ign.setText(
+                "Organizadores, instrutores e apoio técnico que não devem entrar na apuração ou receber certificado."
+            )
+            self.btn_avancar.setText("Avançar para Relatório →")
+
     def carregar_curso(self, pasta_curso: Path, cfg: CursoConfig) -> None:
         trocou_curso = pasta_curso != self._pasta_curso
         self._pasta_curso = pasta_curso
         self._cfg = cfg
+        self._aplicar_modo_formulario(bool(cfg.eh_palestra))
         self._carregando_form = True
         try:
             self.txt_nome_curso.setText(cfg.nome_do_curso)
+            self.txt_palestrante.setText(cfg.palestrante)
+            self.txt_observacoes.setText(cfg.observacoes)
             self.spin_carga_horaria.setValue(float(cfg.carga_horaria or 0.0))
             self.spin_custo_total.setValue(float(cfg.custo_total_em_reais or 0.0))
             self.txt_data_inicio.setText(cfg.data_inicio)
@@ -344,20 +446,23 @@ class TabConfigWidget(QWidget):
             return
         erros: List[str] = []
         avisos: List[str] = []
+        eh_palestra = bool(self._cfg and self._cfg.eh_palestra)
         tem_encontros = bool(self._cfg and self._cfg.encontros)
 
         nome = self.txt_nome_curso.text().strip()
         if not nome:
-            aplicar_estado_validacao_campo(self.txt_nome_curso, "invalid", "Nome oficial do curso é obrigatório.")
-            erros.append("Nome do curso obrigatório")
+            rot_nome = "Nome da palestra é obrigatório." if eh_palestra else "Nome oficial do curso é obrigatório."
+            aplicar_estado_validacao_campo(self.txt_nome_curso, "invalid", rot_nome)
+            erros.append("Nome da palestra obrigatório" if eh_palestra else "Nome do curso obrigatório")
         else:
             aplicar_estado_validacao_campo(self.txt_nome_curso, "")
 
         ch = float(self.spin_carga_horaria.value())
         if ch <= 0.0:
             est_ch = "invalid" if tem_encontros else "warning"
-            aplicar_estado_validacao_campo(self.spin_carga_horaria, est_ch, "Informe uma carga horária maior que zero.")
-            (erros if tem_encontros else avisos).append("Carga horária > 0 h")
+            rot_ch = "Informe uma duração prevista maior que zero." if eh_palestra else "Informe uma carga horária maior que zero."
+            aplicar_estado_validacao_campo(self.spin_carga_horaria, est_ch, rot_ch)
+            (erros if tem_encontros else avisos).append("Duração > 0 h" if eh_palestra else "Carga horária > 0 h")
         else:
             aplicar_estado_validacao_campo(self.spin_carga_horaria, "")
 
@@ -365,55 +470,59 @@ class TabConfigWidget(QWidget):
         s_ini = self.txt_data_inicio.text().strip()
         if not s_ini:
             est_ini = "invalid" if tem_encontros else "warning"
-            self.txt_data_inicio.definir_estado_validacao(est_ini, "Informe a data de início (DD/MM/AAAA).")
-            (erros if tem_encontros else avisos).append("Data de início")
+            msg_dt = "Informe a data da palestra (DD/MM/AAAA)." if eh_palestra else "Informe a data de início (DD/MM/AAAA)."
+            self.txt_data_inicio.definir_estado_validacao(est_ini, msg_dt)
+            (erros if tem_encontros else avisos).append("Data da palestra" if eh_palestra else "Data de início")
         else:
             try:
                 dt_ini = parse_date(normalizar_data_flexivel(s_ini))
                 self.txt_data_inicio.definir_estado_validacao("")
             except Exception:
-                self.txt_data_inicio.definir_estado_validacao("invalid", "Data de início inválida. Use DD/MM/AAAA.")
-                erros.append("Data de início inválida")
+                msg_inv = "Data da palestra inválida. Use DD/MM/AAAA." if eh_palestra else "Data de início inválida. Use DD/MM/AAAA."
+                self.txt_data_inicio.definir_estado_validacao("invalid", msg_inv)
+                erros.append("Data da palestra inválida" if eh_palestra else "Data de início inválida")
 
-        s_fim = self.txt_data_fim.text().strip()
-        if not s_fim:
-            self.txt_data_fim.definir_estado_validacao("")
-        else:
-            try:
-                dt_fim = parse_date(normalizar_data_flexivel(s_fim))
-                if dt_ini is not None and dt_fim < dt_ini:
-                    self.txt_data_fim.definir_estado_validacao(
-                        "invalid",
-                        f"Data de término ({s_fim}) não pode ser anterior à Data de início ({s_ini}).",
-                    )
-                    erros.append("Data de término anterior à Data de início")
-                else:
-                    self.txt_data_fim.definir_estado_validacao("")
-            except Exception:
-                self.txt_data_fim.definir_estado_validacao("invalid", "Data de término inválida. Use DD/MM/AAAA ou deixe vazio.")
-                erros.append("Data de término inválida")
+        s_emi = ""
+        if not eh_palestra:
+            s_fim = self.txt_data_fim.text().strip()
+            if not s_fim:
+                self.txt_data_fim.definir_estado_validacao("")
+            else:
+                try:
+                    dt_fim = parse_date(normalizar_data_flexivel(s_fim))
+                    if dt_ini is not None and dt_fim < dt_ini:
+                        self.txt_data_fim.definir_estado_validacao(
+                            "invalid",
+                            f"Data de término ({s_fim}) não pode ser anterior à Data de início ({s_ini}).",
+                        )
+                        erros.append("Data de término anterior à Data de início")
+                    else:
+                        self.txt_data_fim.definir_estado_validacao("")
+                except Exception:
+                    self.txt_data_fim.definir_estado_validacao("invalid", "Data de término inválida. Use DD/MM/AAAA ou deixe vazio.")
+                    erros.append("Data de término inválida")
 
-        s_emi = self.txt_data_emissao.text().strip()
-        if not s_emi:
-            est_emi = "invalid" if tem_encontros else "warning"
-            self.txt_data_emissao.definir_estado_validacao(est_emi, "Informe a data de emissão (DD/MM/AAAA).")
-            (erros if tem_encontros else avisos).append("Data de emissão")
-        else:
-            try:
-                parse_date(normalizar_data_flexivel(s_emi))
-                self.txt_data_emissao.definir_estado_validacao("")
-            except Exception:
-                self.txt_data_emissao.definir_estado_validacao("invalid", "Data de emissão inválida. Use DD/MM/AAAA.")
-                erros.append("Data de emissão inválida")
+            s_emi = self.txt_data_emissao.text().strip()
+            if not s_emi:
+                est_emi = "invalid" if tem_encontros else "warning"
+                self.txt_data_emissao.definir_estado_validacao(est_emi, "Informe a data de emissão (DD/MM/AAAA).")
+                (erros if tem_encontros else avisos).append("Data de emissão")
+            else:
+                try:
+                    parse_date(normalizar_data_flexivel(s_emi))
+                    self.txt_data_emissao.definir_estado_validacao("")
+                except Exception:
+                    self.txt_data_emissao.definir_estado_validacao("invalid", "Data de emissão inválida. Use DD/MM/AAAA.")
+                    erros.append("Data de emissão inválida")
 
-        if not self.txt_local_emissao.text().strip():
-            aplicar_estado_validacao_campo(
-                self.txt_local_emissao,
-                "warning",
-                f"Se ficar em branco, será usado o padrão '{DEFAULT_LOCAL_EMISSAO}'.",
-            )
-        else:
-            aplicar_estado_validacao_campo(self.txt_local_emissao, "")
+            if not self.txt_local_emissao.text().strip():
+                aplicar_estado_validacao_campo(
+                    self.txt_local_emissao,
+                    "warning",
+                    f"Se ficar em branco, será usado o padrão '{DEFAULT_LOCAL_EMISSAO}'.",
+                )
+            else:
+                aplicar_estado_validacao_campo(self.txt_local_emissao, "")
 
         emails_ign = self.txt_ignorar_emails.obter_emails()
         self.lbl_qtd_ignorados.setText(f"{len(emails_ign)} cadastrado(s)")
@@ -428,7 +537,10 @@ class TabConfigWidget(QWidget):
         else:
             aplicar_estado_validacao_campo(self.txt_ignorar_emails.tabela, "")
 
-        pode_salvar = not erros and ch > 0.0 and bool(s_ini) and bool(s_emi)
+        if eh_palestra:
+            pode_salvar = not erros and ch > 0.0 and bool(s_ini)
+        else:
+            pode_salvar = not erros and ch > 0.0 and bool(s_ini) and bool(s_emi)
         self._ctrl_salvar.definir_alterado(self.tem_alteracoes_nao_salvas(), habilitado=pode_salvar)
         self.btn_avancar.setEnabled(pode_salvar)
 
@@ -442,12 +554,16 @@ class TabConfigWidget(QWidget):
             msg_aviso = "Pendente (preenchido ao importar presenças ou manualmente): " + ", ".join(avisos)
             self.lbl_validacao_gerais.setStyleSheet("color: #B45309; font-size: 9pt;")
             self.lbl_validacao_gerais.setText(msg_aviso)
-            tip_pend = "Informe carga horária > 0 h e datas válidas (ou importe os CSVs) para salvar." if not pode_salvar else ""
-            self.btn_salvar.setToolTip(tip_pend)
-            self.btn_avancar.setToolTip(tip_pend)
+            tip_pend = (
+                "Informe duração > 0 h e data válida (ou importe o CSV) para salvar."
+                if eh_palestra
+                else "Informe carga horária > 0 h e datas válidas (ou importe os CSVs) para salvar."
+            )
+            self.btn_salvar.setToolTip(tip_pend if not pode_salvar else "")
+            self.btn_avancar.setToolTip(tip_pend if not pode_salvar else "")
         else:
             self.lbl_validacao_gerais.setStyleSheet("color: #168821; font-size: 9pt; font-weight: 600;")
-            self.lbl_validacao_gerais.setText("✓ Dados gerais e datas válidos.")
+            self.lbl_validacao_gerais.setText("✓ Dados da palestra válidos." if eh_palestra else "✓ Dados gerais e datas válidos.")
             self.btn_salvar.setToolTip("")
             self.btn_avancar.setToolTip("")
 
@@ -494,6 +610,12 @@ class TabConfigWidget(QWidget):
         alterado = False
         if origem.nome_do_curso.strip() and origem.nome_do_curso != destino.nome_do_curso:
             destino.nome_do_curso = origem.nome_do_curso
+            alterado = True
+        if origem.palestrante != destino.palestrante:
+            destino.palestrante = origem.palestrante
+            alterado = True
+        if origem.observacoes != destino.observacoes:
+            destino.observacoes = origem.observacoes
             alterado = True
         if abs(float(origem.custo_total_em_reais) - float(destino.custo_total_em_reais or 0.0)) > 1e-6:
             destino.custo_total_em_reais = float(origem.custo_total_em_reais)
@@ -559,12 +681,19 @@ class TabConfigWidget(QWidget):
             editados.add("data_emissao")
 
         base.nome_do_curso = self.txt_nome_curso.text().strip()
+        base.palestrante = self.txt_palestrante.text().strip()
+        base.observacoes = self.txt_observacoes.text().strip()
         base.carga_horaria = int(ch_val) if ch_val.is_integer() else ch_val
         base.custo_total_em_reais = round(float(self.spin_custo_total.value()), 2)
         base.data_inicio = d_ini
-        base.data_fim = d_fim
-        base.data_emissao = d_emi
-        base.local_emissao = self.txt_local_emissao.text().strip() or DEFAULT_LOCAL_EMISSAO
+        if base.eh_palestra:
+            base.data_fim = d_ini
+            base.data_emissao = ""
+            base.local_emissao = ""
+        else:
+            base.data_fim = d_fim
+            base.data_emissao = d_emi
+            base.local_emissao = self.txt_local_emissao.text().strip() or DEFAULT_LOCAL_EMISSAO
         base.percentual_minimo_carga = round(self.spin_pct_carga.value() / 100.0, 4)
         base.percentual_minimo_encontros = round(self.spin_pct_encontros.value() / 100.0, 4)
         base.tempo_minimo_presenca_minutos = int(self.spin_tempo_min.value())
@@ -578,6 +707,17 @@ class TabConfigWidget(QWidget):
             return False
         atual = self._construir_config_do_formulario()
         ref = self._cfg
+        if ref.eh_palestra:
+            return any([
+                atual.nome_do_curso != ref.nome_do_curso,
+                atual.palestrante != ref.palestrante,
+                atual.observacoes != ref.observacoes,
+                abs(float(atual.carga_horaria) - float(ref.carga_horaria or 0.0)) > 1e-6,
+                abs(float(atual.custo_total_em_reais) - float(ref.custo_total_em_reais or 0.0)) > 1e-6,
+                atual.data_inicio != ref.data_inicio,
+                int(atual.tempo_minimo_presenca_minutos) != int(ref.tempo_minimo_presenca_minutos),
+                atual.ignorar_emails != list(ref.ignorar_emails),
+            ])
         return any([
             atual.nome_do_curso != ref.nome_do_curso,
             abs(float(atual.carga_horaria) - float(ref.carga_horaria or 0.0)) > 1e-6,
@@ -615,7 +755,8 @@ class TabConfigWidget(QWidget):
         self.carregar_curso(self._pasta_curso, candidato)
         self._ctrl_salvar.marcar_salvo()
         self.curso_atualizado.emit(candidato)
-        self.log_solicitado.emit("sucesso", f"Configurações do curso '{candidato.nome_do_curso}' salvas.")
+        rotulo_tipo = "palestra" if candidato.eh_palestra else "curso"
+        self.log_solicitado.emit("sucesso", f"Configurações da {rotulo_tipo} '{candidato.nome_do_curso}' salvas.")
         return True
 
     def _salvar_e_avancar(self) -> None:

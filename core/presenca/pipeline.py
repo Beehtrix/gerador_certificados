@@ -17,16 +17,21 @@ from core.caminhos import (
 from core.eventos import emitir_log as _emitir_log, emitir_progresso as _emitir_progresso
 from core.presenca.abas_indicadores import (
     criar_aba_custos,
+    criar_aba_custos_palestra,
     criar_aba_indicadores,
+    criar_aba_indicadores_palestra,
     criar_aba_informacoes_curso,
+    criar_aba_informacoes_palestra,
 )
 from core.presenca.abas_participacao import (
     criar_aba_interacoes_encontro,
     criar_aba_interacoes_participante,
+    criar_aba_participantes_palestra,
     criar_aba_presencas,
+    criar_aba_uorg_palestra,
     organizar_colunas,
 )
-from core.presenca.excel_styles import exportar_excel
+from core.presenca.excel_styles import exportar_excel, exportar_excel_palestra
 from core.presenca.regras import (
     adicionar_aptidao,
     adicionar_carga_horaria,
@@ -37,11 +42,15 @@ from core.presenca.regras import (
     processar_encontro,
 )
 from core.presenca.teams_parser import (
+    _normalizar_horario,
     ler_atividades_reuniao,
     ler_resumo_reuniao,
     parse_datetime_atividade,
+    processar_atividades_reuniao,
+    resolver_data_encontro_consistente,
 )
 from core.presenca.teams_presenca_io import (
+    ler_convocados,
     ler_presenca,
     obter_chave_ordenacao_arquivo,
     ordenar_arquivos_presenca,
@@ -500,3 +509,337 @@ def gerar_relatorio(
     )
 
     return df_certificacao
+
+
+def _normalizar_df_presenca_palestra(df_bruto: pd.DataFrame) -> pd.DataFrame:
+    """Garante colunas padronizadas Nome, Email e Duração da Reunião na leitura da Seção 2."""
+    if df_bruto is None or df_bruto.empty:
+        return pd.DataFrame(columns=["Nome", "Email", "Duração da Reunião"])
+    df = df_bruto.copy()
+    col_dur = "Duração da Reunião" if "Duração da Reunião" in df.columns else None
+    if col_dur is None:
+        for c in df.columns:
+            cu = str(c).upper()
+            if "DURA" in cu or "PERMANENCIA" in cu or "TEMPO" in cu:
+                col_dur = c
+                break
+    if col_dur is None:
+        df["Duração da Reunião"] = "00:00:00"
+    elif col_dur != "Duração da Reunião":
+        df = df.rename(columns={col_dur: "Duração da Reunião"})
+
+    col_email = "Email" if "Email" in df.columns else None
+    if col_email is None:
+        for c in df.columns:
+            cu = str(c).upper()
+            if "EMAIL" in cu or "CORREIO" in cu:
+                col_email = c
+                break
+    if col_email is None:
+        df["Email"] = ""
+    elif col_email != "Email":
+        df = df.rename(columns={col_email: "Email"})
+
+    return df[["Nome", "Email", "Duração da Reunião"]]
+
+
+def gerar_relatorio_palestra(
+    arquivo_presenca: Path,
+    caminho_saida_excel: Path,
+    duracao_prevista_horas: float,
+    tempo_comparecimento_minutos: int = 30,
+    caminho_servidores: Optional[Path] = None,
+    caminho_convocados: Optional[Path] = None,
+    config: Optional[Dict[str, Any]] = None,
+    on_log: Optional[Callable[[str, str], None]] = None,
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+) -> Dict[str, Any]:
+    """Executa o pipeline dedicado de geração de relatório de desempenho para Palestras."""
+    arquivo_presenca = Path(arquivo_presenca)
+    caminho_saida_excel = Path(caminho_saida_excel)
+
+    if not existe_com_fallback(arquivo_presenca):
+        raise FileNotFoundError(f"Lista de presença não encontrada: {arquivo_presenca}")
+
+    config_eff = dict(config or {})
+    if "NOME_DO_CURSO" not in config_eff:
+        config_eff["NOME_DO_CURSO"] = caminho_saida_excel.stem.replace("Relatório de Palestra - ", "").strip() or "Palestra"
+    if "CARGA_HORARIA" not in config_eff:
+        config_eff["CARGA_HORARIA"] = duracao_prevista_horas
+    if "TEMPO_MINIMO_PRESENCA_MINUTOS" not in config_eff:
+        config_eff["TEMPO_MINIMO_PRESENCA_MINUTOS"] = tempo_comparecimento_minutos
+
+    total_etapas = 5
+    emails_ignorados, h_ini_cfg, h_fim_cfg = _extrair_filtros_config(config_eff, on_log)
+
+    _emitir_progresso(on_progress, 1, total_etapas, f"Lendo lista de presença: {arquivo_presenca.name}")
+    _emitir_log(on_log, "info", f"Processando lista de presença da palestra: {arquivo_presenca.name}")
+
+    servidores = None
+    tem_servidores = False
+    if caminho_servidores is not None and existe_com_fallback(Path(caminho_servidores)):
+        _emitir_log(on_log, "info", "Carregando lista global de servidores para enriquecer UORGs...")
+        servidores = ler_excel_com_fallback(Path(caminho_servidores))
+        tem_servidores = True
+    else:
+        _emitir_log(on_log, "info", "Lista global de servidores não cadastrada — prosseguindo sem UORG institucional.")
+
+    h_ini_enc, h_fim_enc = _resolver_janela_encontro(arquivo_presenca, config_eff, h_ini_cfg, h_fim_cfg)
+    resumo = ler_resumo_reuniao(arquivo_presenca)
+    dados_atividades = ler_atividades_reuniao(arquivo_presenca)
+
+    if dados_atividades is not None:
+        if emails_ignorados:
+            dados_atividades = filtrar_emails_ignorados(dados_atividades, emails_ignorados)
+        data_ref = resolver_data_encontro_consistente(resumo, dados_atividades)
+        df_presenca_proc = processar_atividades_reuniao(
+            dados_atividades,
+            horario_inicio=h_ini_enc,
+            horario_fim=h_fim_enc,
+            data_referencia=data_ref,
+        )
+    else:
+        df_bruto = ler_presenca(arquivo_presenca)
+        if emails_ignorados:
+            df_bruto = filtrar_emails_ignorados(df_bruto, emails_ignorados)
+        df_presenca_proc = _normalizar_df_presenca_palestra(df_bruto)
+
+    _emitir_progresso(on_progress, 2, total_etapas, "Extraindo métricas de engajamento...")
+    try:
+        dados_secao2 = ler_presenca(arquivo_presenca)
+        if emails_ignorados:
+            dados_secao2 = filtrar_emails_ignorados(dados_secao2, emails_ignorados)
+        df_interacoes = processar_interacoes_participantes(dados_secao2)
+    except ValueError:
+        df_interacoes = pd.DataFrame(columns=[
+            "Nome", "Email", "camera_qtd", "camera_ligou",
+            "microfone_qtd", "microfone_ligou", "maos_qtd", "reacoes_qtd"
+        ])
+
+    _emitir_progresso(on_progress, 3, total_etapas, "Consolidando participantes e indicadores...")
+    convocados = None
+    tem_convidados = False
+    nome_convidados = ""
+    if caminho_convocados is not None and existe_com_fallback(Path(caminho_convocados)):
+        _emitir_log(on_log, "info", "Cruzando lista de presença com a lista de convidados...")
+        convocados = ler_convocados(Path(caminho_convocados))
+        if emails_ignorados:
+            convocados = filtrar_emails_ignorados(convocados, emails_ignorados)
+        tem_convidados = True
+        nome_convidados = str(config_eff.get("CONVIDADOS_NOME_ORIGINAL") or Path(caminho_convocados).name)
+    else:
+        _emitir_log(on_log, "info", "Nenhuma lista de convidados informada — apurando participantes da reunião aberta.")
+
+    df_participantes = criar_aba_participantes_palestra(
+        df_presenca=df_presenca_proc,
+        df_interacoes=df_interacoes,
+        tempo_comparecimento_minutos=tempo_comparecimento_minutos,
+        duracao_prevista_horas=duracao_prevista_horas,
+        servidores=servidores,
+        convocados=convocados,
+    )
+
+    duracao_realizada_seg = int(resumo.get("duracao_segundos", 0) or 0)
+    if duracao_realizada_seg == 0 and h_ini_enc is not None and h_fim_enc is not None:
+        try:
+            t_ini = _normalizar_horario(h_ini_enc)
+            t_fim = _normalizar_horario(h_fim_enc)
+            if t_ini and t_fim and t_fim > t_ini:
+                duracao_realizada_seg = (
+                    (t_fim.hour * 3600 + t_fim.minute * 60 + t_fim.second)
+                    - (t_ini.hour * 3600 + t_ini.minute * 60 + t_ini.second)
+                )
+        except Exception:
+            pass
+    if duracao_realizada_seg == 0 and not df_presenca_proc.empty and "Duração da Reunião" in df_presenca_proc.columns:
+        duracao_realizada_seg = max([tempo_em_segundos(t) for t in df_presenca_proc["Duração da Reunião"]], default=0)
+
+    _emitir_progresso(on_progress, 4, total_etapas, "Montando abas do relatório de desempenho...")
+    df_indicadores = criar_aba_indicadores_palestra(
+        df_participantes=df_participantes,
+        tem_convidados=tem_convidados,
+        duracao_prevista_horas=duracao_prevista_horas,
+        duracao_realizada_seg=duracao_realizada_seg,
+    )
+    df_uorg = criar_aba_uorg_palestra(df_participantes) if tem_servidores else None
+    df_custos = criar_aba_custos_palestra(
+        df_participantes=df_participantes,
+        tem_convidados=tem_convidados,
+        duracao_prevista_horas=duracao_prevista_horas,
+        duracao_realizada_seg=duracao_realizada_seg,
+        config=config_eff,
+    )
+    df_informacoes = criar_aba_informacoes_palestra(
+        config=config_eff,
+        tem_convidados=tem_convidados,
+        nome_convidados=nome_convidados,
+        tem_servidores=tem_servidores,
+    )
+
+    _emitir_progresso(on_progress, 5, total_etapas, f"Salvando planilha em {caminho_saida_excel.name}...")
+    _emitir_log(on_log, "info", f"Formatando e salvando relatório da palestra em: {caminho_saida_excel.name}...")
+    caminho_salvo = exportar_excel_palestra(
+        caminho_saida=caminho_saida_excel,
+        df_indicadores=df_indicadores,
+        df_participantes=df_participantes,
+        df_uorg=df_uorg,
+        df_custos=df_custos,
+        df_informacoes=df_informacoes,
+    )
+
+    totais = int((df_participantes["Status"] == "Presente").sum()) if not df_participantes.empty else 0
+    insuficientes = int((df_participantes["Status"] == "Tempo insuficiente").sum()) if not df_participantes.empty else 0
+    nao_conv = (
+        int(((df_participantes["Convidado"] == "Não") & (df_participantes["Status"] == "Presente")).sum())
+        if tem_convidados and not df_participantes.empty and "Convidado" in df_participantes.columns
+        else 0
+    )
+    detalhe_nao_conv = f" ({nao_conv} não convidado(s))" if nao_conv > 0 else ""
+    _emitir_log(
+        on_log,
+        "sucesso",
+        f"Relatório da palestra gerado! Participantes totais: {totais}{detalhe_nao_conv} | Tempo insuficiente: {insuficientes}",
+    )
+
+    return {
+        "caminho_saida": caminho_salvo,
+        "df_indicadores": df_indicadores,
+        "df_participantes": df_participantes,
+        "df_uorg": df_uorg,
+        "df_custos": df_custos,
+        "df_informacoes": df_informacoes,
+        "tem_convidados": tem_convidados,
+        "tem_servidores": tem_servidores,
+    }
+
+
+def _celula_tempo_para_segundos(val: Any) -> int:
+    if isinstance(val, (int, float)):
+        return max(0, int(round(float(val) * 86400.0)))
+    if isinstance(val, time):
+        return val.hour * 3600 + val.minute * 60 + val.second
+    if isinstance(val, timedelta):
+        return max(0, int(round(val.total_seconds())))
+    return tempo_em_segundos(val)
+
+
+def carregar_relatorio_palestra(caminho_relatorio: Path) -> Dict[str, Any]:
+    """Lê os dados cacheados do relatório Excel de Palestra para exibição na Aba 3."""
+    from openpyxl import load_workbook
+
+    if not existe_com_fallback(caminho_relatorio):
+        raise FileNotFoundError(f"Relatório de palestra não encontrado: {caminho_relatorio}")
+
+    try:
+        wb = load_workbook(caminho_relatorio, data_only=True, read_only=True)
+    except (FileNotFoundError, OSError):
+        wb = load_workbook(caminho_estendido(caminho_relatorio), data_only=True, read_only=True)
+
+    indicadores: Dict[str, Any] = {}
+    participantes: List[Dict[str, Any]] = []
+    por_uorg: List[Dict[str, Any]] = []
+    tem_convidados = False
+
+    try:
+        if "Indicadores" in wb.sheetnames:
+            rows_ind = list(wb["Indicadores"].iter_rows(values_only=True))
+            for row in rows_ind[1:]:
+                if not row or not row[0]:
+                    continue
+                rotulo = str(row[0]).strip()
+                val = row[1] if len(row) > 1 else None
+                if rotulo == "Convidados / inscritos":
+                    tem_convidados = True
+                if any(t in rotulo for t in ("Duração", "Tempo médio")):
+                    seg = _celula_tempo_para_segundos(val)
+                    indicadores[rotulo] = segundos_em_formato_digital(seg).zfill(8) if len(segundos_em_formato_digital(seg)) < 8 else segundos_em_formato_digital(seg)
+                    indicadores[f"{rotulo}__seg"] = seg
+                elif any(t in rotulo for t in ("Taxa", "Participações")):
+                    try:
+                        indicadores[rotulo] = float(val or 0.0)
+                    except (TypeError, ValueError):
+                        indicadores[rotulo] = 0.0
+                else:
+                    try:
+                        indicadores[rotulo] = int(round(float(val or 0)))
+                    except (TypeError, ValueError):
+                        indicadores[rotulo] = 0
+
+        if "Participantes" in wb.sheetnames:
+            rows_p = list(wb["Participantes"].iter_rows(values_only=True))
+            if rows_p:
+                cab = [str(c or "").strip() for c in rows_p[0]]
+                idx_map = {nome: i for i, nome in enumerate(cab)}
+                if "Convidado" in idx_map:
+                    tem_convidados = True
+
+                def _get(r, col_nome, padrao=None):
+                    i = idx_map.get(col_nome)
+                    return r[i] if (i is not None and i < len(r)) else padrao
+
+                def _get_any(r, col_nomes, padrao=None):
+                    for col_nome in col_nomes:
+                        i = idx_map.get(col_nome)
+                        if i is not None and i < len(r):
+                            return r[i]
+                    return padrao
+
+                for row in rows_p[1:]:
+                    nome = str(_get(row, "Nome", "") or "").strip()
+                    if not nome:
+                        continue
+                    tempo_raw = _get_any(row, ("Tempo", "Tempo na Palestra"), 0)
+                    tempo_seg = _celula_tempo_para_segundos(tempo_raw)
+                    tempo_fmt = _formatar_duracao_celula_matriz(tempo_raw)
+                    if len(tempo_fmt) == 7:
+                        tempo_fmt = "0" + tempo_fmt
+                    try:
+                        pct_dur = float(_get_any(row, ("% Duração", "% da Duração"), 0.0) or 0.0)
+                    except (TypeError, ValueError):
+                        pct_dur = 0.0
+                    status = str(_get(row, "Status", "") or "").strip()
+                    if status == "Ausente":
+                        tem_convidados = True
+                    convidado_txt = str(_get(row, "Convidado", "") or "").strip()
+                    participantes.append({
+                        "nome": nome,
+                        "uorg": str(_get(row, "UORG", "") or "").strip(),
+                        "email": str(_get(row, "E-mail", "") or "").strip(),
+                        "tempo": tempo_fmt,
+                        "tempo_seg": tempo_seg,
+                        "pct_duracao": pct_dur,
+                        "status": status,
+                        "convidado": convidado_txt,
+                        "camera": str(_get(row, "Câmera", "Não") or "Não").strip(),
+                        "microfone": str(_get(row, "Microfone", "Não") or "Não").strip(),
+                        "maos": int(_get_any(row, ("Mãos", "Mãos levantadas"), 0) or 0),
+                        "reacoes": int(_get(row, "Reações", 0) or 0),
+                    })
+
+        if "Participação por UORG" in wb.sheetnames:
+            rows_u = list(wb["Participação por UORG"].iter_rows(values_only=True))
+            for row in rows_u[1:]:
+                if not row or not row[0]:
+                    continue
+                try:
+                    qtd = int(row[1] or 0)
+                except (TypeError, ValueError):
+                    qtd = 0
+                try:
+                    pct = float(row[2] or 0.0) if len(row) > 2 else 0.0
+                except (TypeError, ValueError):
+                    pct = 0.0
+                por_uorg.append({
+                    "uorg": str(row[0]).strip(),
+                    "validos": qtd,
+                    "pct_total": pct,
+                })
+    finally:
+        wb.close()
+
+    return {
+        "tem_convidados": tem_convidados,
+        "indicadores": indicadores,
+        "participantes": participantes,
+        "por_uorg": por_uorg,
+    }

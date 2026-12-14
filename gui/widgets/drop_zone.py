@@ -87,6 +87,23 @@ class DropZoneWidget(QFrame):
         self.style().unpolish(self)
         self.style().polish(self)
 
+    def definir_configuracao(
+        self,
+        titulo: Optional[str] = None,
+        dica: Optional[str] = None,
+        multiplos: Optional[bool] = None,
+    ) -> None:
+        """Atualiza dinamicamente título, dica padrão e modo de seleção de arquivos."""
+        if titulo is not None:
+            self._titulo_base = titulo
+            self.lbl_titulo.setText(titulo)
+        if dica is not None:
+            self._dica_base = dica
+            if self.property("state") in ("empty", "optional"):
+                self.lbl_status.setText(dica)
+        if multiplos is not None:
+            self._multiplos = bool(multiplos)
+
     def definir_carregado(self, texto_status: str) -> None:
         """Atualiza visual para estado carregado (destaque verde) com resumo do arquivo."""
         self.setProperty("state", "loaded")
@@ -100,6 +117,15 @@ class DropZoneWidget(QFrame):
     def definir_pendente(self, texto_status: Optional[str] = None) -> None:
         """Restaura visual para estado pendente."""
         self.setProperty("state", "empty")
+        self.lbl_status.setText(texto_status or self._dica_base)
+        self.lbl_status.setStyleSheet("color: #5A6B7F; font-size: 8.5pt; background: transparent; border: none;")
+        if self.btn_limpar is not None:
+            self.btn_limpar.setVisible(False)
+        self._atualizar_estilo()
+
+    def definir_opcional(self, texto_status: Optional[str] = None) -> None:
+        """Define visual neutro discreto para recursos opcionais não informados."""
+        self.setProperty("state", "optional")
         self.lbl_status.setText(texto_status or self._dica_base)
         self.lbl_status.setStyleSheet("color: #5A6B7F; font-size: 8.5pt; background: transparent; border: none;")
         if self.btn_limpar is not None:

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.app_paths import (
     SUBPASTAS_SAIDA_CURSO,
+    SUBPASTAS_SAIDA_PALESTRA,
     localizar_modelo_global,
     obter_caminho_curso_json,
     obter_caminho_servidores_global,
@@ -79,7 +80,7 @@ def _resolver_raiz_para_validacao(
 ) -> Path:
     if raiz_dados is not None:
         return Path(raiz_dados)
-    if diretorio_curso.parent.name == "cursos":
+    if diretorio_curso.parent.name in ("cursos", "palestras"):
         return diretorio_curso.parent.parent
     return obter_raiz_dados()
 
@@ -184,6 +185,106 @@ def validar_estrutura_curso(
 
     return {
         "diretorio_curso": diretorio_curso,
+        "raiz_dados": raiz_path,
+        "arquivos": arquivos_encontrados,
+        "avisos": avisos,
+    }
+
+
+def validar_estrutura_palestra(
+    diretorio_palestra: Path,
+    raiz_dados: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Executa a auditoria da estrutura de uma Palestra:
+    1. O diretório da palestra e curso.json existem (dentro do limite de caminho).
+    2. 1 lista de presença (.csv/.tsv/.txt) está presente em entrada/presencas/.
+    3. Lista de convidados (.csv), servidores.xlsx e modelo .pptx são opcionais / não exigidos.
+    4. As subpastas de saída da palestra existem.
+    """
+    diretorio_palestra = Path(diretorio_palestra)
+    erros: List[str] = []
+    avisos: List[str] = []
+
+    if not existe_com_fallback(diretorio_palestra):
+        raise ValidationError([f"[ERRO] O diretório da palestra não foi encontrado: {diretorio_palestra}"])
+
+    eh_profundo, _, msg_orientacao = verificar_profundidade_caminho(
+        diretorio_palestra,
+        LIMITE_CARACTERES_DIRETORIO_CURSO,
+    )
+    if eh_profundo:
+        raise ValidationError([msg_orientacao], avisos)
+
+    raiz_path = _resolver_raiz_para_validacao(diretorio_palestra, raiz_dados)
+
+    caminho_json = obter_caminho_curso_json(diretorio_palestra)
+    if not existe_com_fallback(caminho_json):
+        erros.append("[ERRO] O arquivo 'curso.json' não foi encontrado na pasta da palestra.")
+
+    pasta_entrada = obter_pasta_entrada_curso(diretorio_palestra)
+    pasta_convidados = obter_pasta_convidados_curso(diretorio_palestra)
+    pasta_presencas = obter_pasta_presencas_curso(diretorio_palestra)
+    if not existe_com_fallback(pasta_entrada):
+        erros.append("[ERRO] A pasta 'entrada' da palestra não foi encontrada.")
+    if not existe_com_fallback(pasta_presencas):
+        erros.append("[ERRO] A pasta 'entrada/presencas' da palestra não foi encontrada.")
+    if existe_com_fallback(pasta_entrada):
+        garantir_diretorio(pasta_convidados)
+
+    pasta_saida = obter_pasta_saida_curso(diretorio_palestra)
+    garantir_diretorio(pasta_saida)
+    for sub in SUBPASTAS_SAIDA_PALESTRA:
+        garantir_diretorio(pasta_saida / sub)
+
+    temporarios = detectar_arquivos_temporarios(diretorio_palestra)
+    pasta_global = obter_pasta_global(raiz_path)
+    for temp in detectar_arquivos_temporarios(pasta_global):
+        if temp.suffix.lower() in (".xlsx", ".xls", ".xlsm", ".csv"):
+            temporarios.append(temp)
+    for temp in temporarios:
+        avisos.append(
+            f"[AVISO] O arquivo temporário '{temp.name}' foi detectado. "
+            "Feche o Excel antes de continuar para evitar falhas de leitura/gravação."
+        )
+
+    if erros:
+        raise ValidationError(erros, avisos)
+
+    caminho_servidores = obter_caminho_servidores_global(raiz_path)
+    servidores_disp = existe_com_fallback(caminho_servidores) and caminho_servidores.is_file()
+
+    csvs_convidados = listar_arquivos_validos(pasta_convidados, (".csv",))
+    convidados_arq = csvs_convidados[0] if csvs_convidados else None
+
+    arquivos_presencas = listar_arquivos_validos(pasta_presencas, (".csv", ".tsv", ".txt"))
+    if not arquivos_presencas:
+        erros.append("[ERRO] Nenhuma lista de presença (.csv/.tsv) foi importada para esta palestra.")
+        presenca_unica = None
+    else:
+        from core.presenca import ordenar_arquivos_presenca
+
+        arquivos_presencas = ordenar_arquivos_presenca(arquivos_presencas)
+        presenca_unica = arquivos_presencas[0]
+        if len(arquivos_presencas) > 1:
+            avisos.append(
+                f"[AVISO] Mais de um arquivo encontrado em entrada/presencas/; "
+                f"será utilizado apenas '{presenca_unica.name}'."
+            )
+
+    if erros:
+        raise ValidationError(erros, avisos)
+
+    arquivos_encontrados: Dict[str, Any] = {
+        "servidores": caminho_servidores if servidores_disp else None,
+        "modelo_ppt": None,
+        "convidados": convidados_arq,
+        "presenca": presenca_unica,
+        "presencas": [presenca_unica] if presenca_unica is not None else [],
+    }
+
+    return {
+        "diretorio_curso": diretorio_palestra,
         "raiz_dados": raiz_path,
         "arquivos": arquivos_encontrados,
         "avisos": avisos,

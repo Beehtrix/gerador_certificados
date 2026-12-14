@@ -8,6 +8,8 @@ import pandas as pd
 from core.presenca.regras import (
     _buscar_registro_participante,
     _indexar_participantes_por_email_e_nome,
+    localizar_coluna_servidor,
+    localizar_coluna_uorg,
 )
 from core.presenca.tempo_texto import (
     normalizar_email,
@@ -15,6 +17,9 @@ from core.presenca.tempo_texto import (
     segundos_em_formato_hh_mm_ss,
     tempo_em_segundos,
 )
+
+
+UORG_EXTERNO = "Externo"
 
 
 def criar_aba_presencas(relatorio: pd.DataFrame, quantidade_encontros: int) -> pd.DataFrame:
@@ -309,3 +314,261 @@ def criar_aba_interacoes_encontro(
         r["ID"] = idx_novo
 
     return pd.DataFrame(linhas)
+
+
+def _construir_mapas_uorg_servidores(servidores: Optional[pd.DataFrame]) -> tuple[Dict[str, str], Dict[str, str]]:
+    """Mapeia UORG por nome normalizado e e-mail normalizado a partir da base de servidores."""
+    por_nome: Dict[str, str] = {}
+    por_email: Dict[str, str] = {}
+    if servidores is None or servidores.empty:
+        return por_nome, por_email
+
+    col_serv = localizar_coluna_servidor(servidores.columns) or servidores.columns[0]
+    col_uorg = localizar_coluna_uorg(servidores.columns)
+    if col_uorg is None:
+        col_uorg = servidores.columns[1] if len(servidores.columns) > 1 else None
+    if col_uorg is None:
+        return por_nome, por_email
+
+    col_email = None
+    for c in servidores.columns:
+        up = str(c).strip().upper()
+        if up in ("EMAIL", "E-MAIL", "CORREIO", "EMAIL PARTICIPANTE"):
+            col_email = c
+            break
+        if "EMAIL" in up or "E-MAIL" in up or "CORREIO" in up:
+            col_email = c
+
+    for _, row in servidores.iterrows():
+        uorg_raw = row.get(col_uorg)
+        if pd.isna(uorg_raw):
+            continue
+        uorg_txt = str(uorg_raw).strip()
+        if not uorg_txt or uorg_txt.upper() == "NAN":
+            continue
+
+        nome_k = normalizar_texto(str(row.get(col_serv, "")))
+        if nome_k and nome_k not in por_nome:
+            por_nome[nome_k] = uorg_txt
+        if col_email is not None:
+            email_k = normalizar_email(row.get(col_email))
+            if email_k and email_k not in por_email:
+                por_email[email_k] = uorg_txt
+
+    return por_nome, por_email
+
+
+def criar_aba_participantes_palestra(
+    df_presenca: pd.DataFrame,
+    df_interacoes: pd.DataFrame,
+    tempo_comparecimento_minutos: int,
+    duracao_prevista_horas: float,
+    servidores: Optional[pd.DataFrame] = None,
+    convocados: Optional[pd.DataFrame] = None,
+) -> pd.DataFrame:
+    """
+    Constrói a aba 'Participantes' do relatório de Palestra com presença e engajamento:
+    Nome, UORG, E-mail, Tempo, % Duração, Status, (Convidado quando há lista de
+    convidados), Câmera, Microfone, Mãos e Reações.
+
+    Quando há lista de convidados, inclui tanto os convidados (presentes ou ausentes)
+    quanto participantes não convidados que ingressaram na reunião via link.
+    """
+    tem_conv = convocados is not None
+    colunas = [
+        "Nome",
+        "UORG",
+        "E-mail",
+        "Tempo",
+        "% Duração",
+        "Status",
+    ]
+    if tem_conv:
+        colunas.append("Convidado")
+    colunas.extend(["Câmera", "Microfone", "Mãos", "Reações"])
+
+    uorg_por_nome, uorg_por_email = _construir_mapas_uorg_servidores(servidores)
+    mapas_int = _indexar_participantes_por_email_e_nome(df_interacoes)
+
+    tempo_min_seg = max(0, int(tempo_comparecimento_minutos or 0)) * 60
+    duracao_prev_seg = max(0.0, float(duracao_prevista_horas or 0.0)) * 3600.0
+
+    def _resolver_uorg(nome: str, email: str) -> str:
+        nk = normalizar_texto(nome)
+        ek = normalizar_email(email)
+        if nk and nk in uorg_por_nome:
+            return uorg_por_nome[nk]
+        if ek and ek in uorg_por_email:
+            return uorg_por_email[ek]
+        return UORG_EXTERNO
+
+    def _extrair_campos_pessoa(df_orig: pd.DataFrame, row: pd.Series) -> tuple[str, str, str, str]:
+        nome_raw = str(row.get("Nome", "") or "").strip()
+        nome_norm = normalizar_texto(nome_raw)
+        email_raw = str(row.get("Email", "") or "").strip() if "Email" in df_orig.columns else ""
+        if email_raw.lower() == "nan":
+            email_raw = ""
+        email_norm = normalizar_email(email_raw)
+        return nome_raw, nome_norm, email_raw, email_norm
+
+    def _montar_linha(
+        nome_exib: str,
+        email_exib: str,
+        row_pres: Optional[pd.Series],
+        eh_convidado: Optional[bool],
+    ) -> Dict[str, Any]:
+        if row_pres is None:
+            tempo_seg = 0
+            status = "Ausente"
+            cam_txt = "Não"
+            mic_txt = "Não"
+            maos = 0
+            reacoes = 0
+        else:
+            tempo_seg = tempo_em_segundos(row_pres.get("Duração da Reunião"))
+            status = "Presente" if tempo_seg >= tempo_min_seg else "Tempo insuficiente"
+
+            row_int = _buscar_registro_participante(nome_exib, email_exib, *mapas_int)
+            if row_int is not None:
+                cam_txt = "Sim" if int(row_int.get("camera_ligou", 0) or 0) >= 1 else "Não"
+                mic_txt = "Sim" if int(row_int.get("microfone_ligou", 0) or 0) >= 1 else "Não"
+                maos = int(row_int.get("maos_qtd", 0) or 0)
+                reacoes = int(row_int.get("reacoes_qtd", 0) or 0)
+            else:
+                cam_txt = "Não"
+                mic_txt = "Não"
+                maos = 0
+                reacoes = 0
+
+        pct_dur = (tempo_seg / duracao_prev_seg) if duracao_prev_seg > 0 else 0.0
+        linha: Dict[str, Any] = {
+            "Nome": nome_exib,
+            "UORG": _resolver_uorg(nome_exib, email_exib),
+            "E-mail": email_exib,
+            "Tempo": tempo_seg / 86400.0,
+            "% Duração": pct_dur,
+            "Status": status,
+        }
+        if eh_convidado is not None:
+            linha["Convidado"] = "Sim" if eh_convidado else "Não"
+        linha.update({
+            "Câmera": cam_txt,
+            "Microfone": mic_txt,
+            "Mãos": maos,
+            "Reações": reacoes,
+        })
+        return linha
+
+    # Pré-indexa registros da lista de presença para rastrear quem foi casado com convidados
+    df_pres_base = df_presenca if df_presenca is not None else pd.DataFrame(columns=["Nome", "Email"])
+    registros_presenca: List[tuple[str, str, str, str, pd.Series]] = []
+    pres_por_email: Dict[str, int] = {}
+    pres_por_nome_geral: Dict[str, int] = {}
+    pres_por_nome_sem_email: Dict[str, int] = {}
+
+    for _, row_p in df_pres_base.iterrows():
+        n_raw, n_norm, e_raw, e_norm = _extrair_campos_pessoa(df_pres_base, row_p)
+        if not n_norm and not e_norm:
+            continue
+        idx = len(registros_presenca)
+        registros_presenca.append((n_raw, n_norm, e_raw, e_norm, row_p))
+        if e_norm and e_norm not in pres_por_email:
+            pres_por_email[e_norm] = idx
+        if n_norm and n_norm not in pres_por_nome_geral:
+            pres_por_nome_geral[n_norm] = idx
+        if not e_norm and n_norm and n_norm not in pres_por_nome_sem_email:
+            pres_por_nome_sem_email[n_norm] = idx
+
+    def _buscar_indice_presenca(nome_norm: str, email_norm: str) -> Optional[int]:
+        if email_norm and email_norm in pres_por_email:
+            return pres_por_email[email_norm]
+        if not email_norm and nome_norm and nome_norm in pres_por_nome_geral:
+            return pres_por_nome_geral[nome_norm]
+        if email_norm and nome_norm and nome_norm in pres_por_nome_sem_email:
+            return pres_por_nome_sem_email[nome_norm]
+        return None
+
+    linhas: List[Dict[str, Any]] = []
+    vistos = set()
+    indices_presenca_casados = set()
+
+    # Passo 1: Convidados (quando informados)
+    if tem_conv and convocados is not None:
+        for _, row in convocados.iterrows():
+            nome_raw, nome_norm, email_raw, email_norm = _extrair_campos_pessoa(convocados, row)
+            if not nome_norm and not email_norm:
+                continue
+
+            chave_un = ("EMAIL", email_norm) if email_norm else ("NOME", nome_norm)
+            if chave_un in vistos:
+                continue
+            vistos.add(chave_un)
+
+            idx_match = _buscar_indice_presenca(nome_norm, email_norm)
+            row_pres = None
+            email_exib = email_norm or email_raw
+            if idx_match is not None:
+                indices_presenca_casados.add(idx_match)
+                _, _, p_email_raw, p_email_norm, row_pres = registros_presenca[idx_match]
+                if not email_norm and p_email_norm:
+                    email_exib = p_email_norm
+                    vistos.add(("EMAIL", p_email_norm))
+                elif not email_exib and p_email_raw:
+                    email_exib = p_email_raw
+
+            linhas.append(_montar_linha(nome_norm or nome_raw, email_exib, row_pres, eh_convidado=True))
+
+    # Passo 2: Participantes presentes na reunião que não estavam na lista de convidados (ou todos, se palestra aberta)
+    for idx, (nome_raw, nome_norm, email_raw, email_norm, row_pres) in enumerate(registros_presenca):
+        if idx in indices_presenca_casados:
+            continue
+        chave_un = ("EMAIL", email_norm) if email_norm else ("NOME", nome_norm)
+        if chave_un in vistos:
+            continue
+        vistos.add(chave_un)
+
+        linhas.append(
+            _montar_linha(
+                nome_norm or nome_raw,
+                email_norm or email_raw,
+                row_pres,
+                eh_convidado=(False if tem_conv else None),
+            )
+        )
+
+    df_part = pd.DataFrame(linhas, columns=colunas)
+    if not df_part.empty:
+        df_part = df_part.sort_values(
+            by="Nome",
+            ascending=True,
+            key=lambda col: col.astype(str).str.strip().str.lower(),
+        ).reset_index(drop=True)
+    return df_part
+
+
+def criar_aba_uorg_palestra(df_participantes: pd.DataFrame) -> pd.DataFrame:
+    """
+    Constrói o ranking da aba 'Participação por UORG' considerando apenas
+    participantes presentes dentro do tempo mínimo (Status == 'Presente').
+    """
+    colunas = ["UORG", "Participantes totais", "% do Total"]
+    if df_participantes is None or df_participantes.empty or "Status" not in df_participantes.columns:
+        return pd.DataFrame(columns=colunas)
+
+    validos = df_participantes[df_participantes["Status"] == "Presente"]
+    total_validos = len(validos)
+    if total_validos == 0:
+        return pd.DataFrame(columns=colunas)
+
+    contagem = (
+        validos.groupby("UORG", dropna=False)
+        .size()
+        .reset_index(name="Participantes totais")
+    )
+    contagem["UORG"] = contagem["UORG"].fillna(UORG_EXTERNO).replace("", UORG_EXTERNO)
+    contagem["% do Total"] = contagem["Participantes totais"] / float(total_validos)
+    contagem = contagem.sort_values(
+        by=["Participantes totais", "UORG"],
+        ascending=[False, True],
+    ).reset_index(drop=True)
+    return contagem[colunas]

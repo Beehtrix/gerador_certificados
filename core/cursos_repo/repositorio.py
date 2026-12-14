@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from core.app_paths import (
     garantir_estrutura_curso,
+    garantir_estrutura_palestra,
     garantir_estrutura_raiz,
     localizar_modelo_global,
     obter_caminho_app_config,
@@ -15,6 +16,7 @@ from core.app_paths import (
     obter_pasta_convidados_curso,
     obter_pasta_cursos,
     obter_pasta_global,
+    obter_pasta_palestras,
     obter_pasta_presencas_curso,
     obter_pasta_saida_curso,
 )
@@ -25,6 +27,8 @@ from core.caminhos import (
     listar_diretorio_com_fallback,
 )
 from core.config import (
+    TIPO_EVENTO_CURSO,
+    TIPO_EVENTO_PALESTRA,
     CursoConfig,
     carregar_app_config,
     carregar_curso_json,
@@ -155,22 +159,32 @@ def remover_recurso_global(tipo: str, raiz: Optional[Union[str, Path]] = None) -
     salvar_app_config(app_cfg_path, app_cfg)
 
 
-def gerar_proximo_id_curso(raiz: Optional[Union[str, Path]] = None) -> str:
-    """Gera o próximo identificador curto sequencial de curso (ex: c_2026_001)."""
-    raiz_path = _resolver_raiz(raiz)
-    pasta_cursos = obter_pasta_cursos(raiz_path)
+def _gerar_proximo_id_em_pasta(pasta_base: Path, prefixo_letra: str) -> str:
+    """Gera o próximo identificador curto sequencial (ex: c_2026_001 ou p_2026_001)."""
     ano = datetime.now().year
-    prefixo = f"c_{ano}_"
+    prefixo = f"{prefixo_letra}_{ano}_"
 
     maior_seq = 0
-    if existe_com_fallback(pasta_cursos):
-        for item in listar_diretorio_com_fallback(pasta_cursos):
+    if existe_com_fallback(pasta_base):
+        for item in listar_diretorio_com_fallback(pasta_base):
             if item.is_dir() and item.name.startswith(prefixo):
                 sufixo = item.name[len(prefixo):]
                 if sufixo.isdigit():
                     maior_seq = max(maior_seq, int(sufixo))
 
     return f"{prefixo}{maior_seq + 1:03d}"
+
+
+def gerar_proximo_id_curso(raiz: Optional[Union[str, Path]] = None) -> str:
+    """Gera o próximo identificador curto sequencial de curso (ex: c_2026_001)."""
+    raiz_path = _resolver_raiz(raiz)
+    return _gerar_proximo_id_em_pasta(obter_pasta_cursos(raiz_path), "c")
+
+
+def gerar_proximo_id_palestra(raiz: Optional[Union[str, Path]] = None) -> str:
+    """Gera o próximo identificador curto sequencial de palestra (ex: p_2026_001)."""
+    raiz_path = _resolver_raiz(raiz)
+    return _gerar_proximo_id_em_pasta(obter_pasta_palestras(raiz_path), "p")
 
 
 def criar_curso(
@@ -190,30 +204,69 @@ def criar_curso(
     cfg = CursoConfig(
         id_curso=id_curso,
         nome_do_curso=nome_limpo,
+        tipo_evento=TIPO_EVENTO_CURSO,
     )
     salvar_curso_json(obter_caminho_curso_json(pasta_curso), cfg)
 
     app_cfg_path = obter_caminho_app_config(raiz_path)
     app_cfg = carregar_app_config(app_cfg_path)
     app_cfg.ultimo_curso_id = id_curso
+    app_cfg.ultimo_tipo_evento = TIPO_EVENTO_CURSO
     salvar_app_config(app_cfg_path, app_cfg)
 
     return pasta_curso, cfg
+
+
+def criar_palestra(
+    nome_da_palestra: str,
+    raiz: Optional[Union[str, Path]] = None,
+) -> Tuple[Path, CursoConfig]:
+    """Cria a pasta isolada de uma nova palestra com estrutura simplificada e curso.json inicial."""
+    nome_limpo = str(nome_da_palestra or "").strip()
+    if not nome_limpo:
+        raise ValueError("O nome da palestra não pode estar vazio.")
+
+    raiz_path = _resolver_raiz(raiz)
+    id_palestra = gerar_proximo_id_palestra(raiz_path)
+    pasta_palestra = obter_pasta_palestras(raiz_path) / id_palestra
+    garantir_estrutura_palestra(pasta_palestra)
+
+    cfg = CursoConfig(
+        id_curso=id_palestra,
+        nome_do_curso=nome_limpo,
+        tipo_evento=TIPO_EVENTO_PALESTRA,
+    )
+    salvar_curso_json(obter_caminho_curso_json(pasta_palestra), cfg)
+
+    app_cfg_path = obter_caminho_app_config(raiz_path)
+    app_cfg = carregar_app_config(app_cfg_path)
+    app_cfg.ultimo_curso_id = id_palestra
+    app_cfg.ultimo_tipo_evento = TIPO_EVENTO_PALESTRA
+    salvar_app_config(app_cfg_path, app_cfg)
+
+    return pasta_palestra, cfg
 
 
 def obter_curso(
     id_curso: str,
     raiz: Optional[Union[str, Path]] = None,
 ) -> Tuple[Path, CursoConfig]:
-    """Carrega um curso pelo seu ID."""
+    """Carrega um curso ou palestra pelo seu ID."""
     raiz_path = _resolver_raiz(raiz)
-    pasta_curso = obter_pasta_cursos(raiz_path) / id_curso
-    if not existe_com_fallback(pasta_curso):
-        raise FileNotFoundError(f"Curso não encontrado: {id_curso}")
-    cfg = carregar_curso_json(obter_caminho_curso_json(pasta_curso))
+    candidatos = [
+        obter_pasta_cursos(raiz_path) / id_curso,
+        obter_pasta_palestras(raiz_path) / id_curso,
+    ]
+    pasta_encontrada = next((p for p in candidatos if existe_com_fallback(p)), None)
+    if pasta_encontrada is None:
+        raise FileNotFoundError(f"Evento não encontrado: {id_curso}")
+    cfg = carregar_curso_json(obter_caminho_curso_json(pasta_encontrada))
     if not cfg.id_curso:
         cfg.id_curso = id_curso
-    return pasta_curso, cfg
+    return pasta_encontrada, cfg
+
+
+obter_palestra = obter_curso
 
 
 def salvar_curso(diretorio_curso: Path, config: CursoConfig) -> Path:
@@ -221,15 +274,13 @@ def salvar_curso(diretorio_curso: Path, config: CursoConfig) -> Path:
     return salvar_curso_json(obter_caminho_curso_json(diretorio_curso), config)
 
 
-def listar_cursos(raiz: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
-    """Lista todos os cursos cadastrados com metadados e indicadores de progresso."""
-    raiz_path = _resolver_raiz(raiz)
-    pasta_cursos = obter_pasta_cursos(raiz_path)
-    if not existe_com_fallback(pasta_cursos):
+def _coletar_eventos_pasta(pasta_base: Path, tipo_filtro: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Coleta metadados e indicadores de progresso dos diretórios de cursos/palestras."""
+    if not existe_com_fallback(pasta_base):
         return []
 
-    cursos: List[Dict[str, Any]] = []
-    for item in listar_diretorio_com_fallback(pasta_cursos):
+    eventos: List[Dict[str, Any]] = []
+    for item in listar_diretorio_com_fallback(pasta_base):
         if not item.is_dir():
             continue
         caminho_json = obter_caminho_curso_json(item)
@@ -238,6 +289,9 @@ def listar_cursos(raiz: Optional[Union[str, Path]] = None) -> List[Dict[str, Any
         try:
             cfg = carregar_curso_json(caminho_json)
         except Exception:
+            continue
+
+        if tipo_filtro and cfg.tipo_evento != tipo_filtro:
             continue
 
         pasta_conv = obter_pasta_convidados_curso(item)
@@ -249,9 +303,12 @@ def listar_cursos(raiz: Optional[Union[str, Path]] = None) -> List[Dict[str, Any
         relatorios = listar_arquivos_validos(pasta_saida / "relatorio_presencas", (".xlsx",))
         pdfs = listar_arquivos_validos(pasta_saida / "certificados_pdf", (".pdf",))
 
-        cursos.append({
+        eventos.append({
             "id_curso": cfg.id_curso or item.name,
             "nome_do_curso": cfg.nome_do_curso or item.name,
+            "tipo_evento": cfg.tipo_evento,
+            "palestrante": cfg.palestrante,
+            "observacoes": cfg.observacoes,
             "pasta": item,
             "data_inicio": cfg.data_inicio,
             "data_fim": cfg.data_fim,
@@ -262,13 +319,29 @@ def listar_cursos(raiz: Optional[Union[str, Path]] = None) -> List[Dict[str, Any
             "qtd_certificados": len(pdfs),
             "atualizado_em": cfg.atualizado_em,
         })
+    return eventos
 
+
+def listar_cursos(raiz: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
+    """Lista todos os cursos cadastrados com metadados e indicadores de progresso."""
+    raiz_path = _resolver_raiz(raiz)
+    cursos = _coletar_eventos_pasta(obter_pasta_cursos(raiz_path), tipo_filtro=TIPO_EVENTO_CURSO)
     cursos.sort(key=lambda c: c.get("atualizado_em") or c.get("id_curso"), reverse=True)
     return cursos
 
 
+def listar_palestras(raiz: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
+    """Lista todas as palestras cadastradas com metadados e indicadores de progresso."""
+    raiz_path = _resolver_raiz(raiz)
+    palestras = _coletar_eventos_pasta(obter_pasta_palestras(raiz_path), tipo_filtro=TIPO_EVENTO_PALESTRA)
+    # Inclui eventual palestra criada manualmente dentro de cursos/ para segurança
+    palestras.extend(_coletar_eventos_pasta(obter_pasta_cursos(raiz_path), tipo_filtro=TIPO_EVENTO_PALESTRA))
+    palestras.sort(key=lambda c: c.get("atualizado_em") or c.get("id_curso"), reverse=True)
+    return palestras
+
+
 def excluir_curso(diretorio_curso: Path) -> None:
-    """Remove completamente a pasta do curso informado."""
+    """Remove completamente a pasta do curso ou palestra informada."""
     pasta = Path(diretorio_curso)
     if not existe_com_fallback(pasta):
         return
@@ -276,8 +349,11 @@ def excluir_curso(diretorio_curso: Path) -> None:
         shutil.rmtree(pasta)
     except PermissionError:
         raise PermissionError(
-            f"Não foi possível excluir o curso '{pasta.name}'. "
+            f"Não foi possível excluir '{pasta.name}'. "
             "Feche qualquer planilha, PDF ou PowerPoint aberto desta pasta e tente novamente."
         )
     except OSError:
         shutil.rmtree(caminho_estendido(pasta))
+
+
+excluir_palestra = excluir_curso

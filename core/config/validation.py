@@ -10,6 +10,9 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from core.config.models import (
     DEFAULT_ASSUNTO_EMAIL,
     DEFAULT_LOCAL_EMISSAO,
+    TIPO_EVENTO_CURSO,
+    TIPO_EVENTO_PALESTRA,
+    TIPOS_EVENTO_VALIDOS,
     ConfigValidationError,
     CursoConfig,
     EncontroConfig,
@@ -228,6 +231,75 @@ def _validar_justificativas_e_email(
     config["CORPO_EMAIL"] = corpo
 
 
+def _validar_palestra_config(
+    raw: Dict[str, Any],
+    config: Dict[str, Any],
+    erros: List[str],
+) -> None:
+    """Valida regras simplificadas de uma Palestra (sem campos de certificação)."""
+    nome_palestra = str(_extrair_valor_chave(raw, "nome_do_curso", "NOME_DO_CURSO", padrao="")).strip()
+    if not nome_palestra:
+        erros.append("[ERRO] O campo 'Nome da palestra' é obrigatório.")
+    config["NOME_DO_CURSO"] = nome_palestra
+
+    carga_raw = _extrair_valor_chave(raw, "carga_horaria", "CARGA_HORARIA", padrao="")
+    if carga_raw is None or str(carga_raw).strip() == "":
+        erros.append("[ERRO] O campo 'Duração prevista (horas)' é obrigatório.")
+    else:
+        try:
+            carga = float(str(carga_raw).replace(",", "."))
+            if carga <= 0:
+                erros.append(f"[ERRO] 'Duração prevista (horas)' deve ser maior que zero (recebido: {carga_raw}).")
+            config["CARGA_HORARIA"] = int(carga) if carga.is_integer() else carga
+        except ValueError:
+            erros.append(f"[ERRO] 'Duração prevista (horas)' deve ser um número válido (ex: 1.5 ou 2), recebido: '{carga_raw}'.")
+
+    custo_raw = _extrair_valor_chave(raw, "custo_total_em_reais", "CUSTO_TOTAL_EM_REAIS", padrao=0.0)
+    try:
+        val_custo = parse_custo(custo_raw)
+        if val_custo < 0:
+            erros.append("[ERRO] 'Custo total em reais' não pode ser negativo.")
+        config["CUSTO_TOTAL_EM_REAIS"] = val_custo
+    except ValueError:
+        erros.append(f"[ERRO] 'Custo total em reais' deve ser um número válido, recebido: '{custo_raw}'.")
+
+    data_str = str(_extrair_valor_chave(raw, "data_inicio", "DATA_INICIO", padrao="")).strip()
+    if not data_str:
+        erros.append("[ERRO] O campo 'Data da palestra' é obrigatório no formato DD/MM/AAAA.")
+    else:
+        try:
+            dt_palestra = parse_date(data_str)
+            config["DATA_INICIO"] = data_str
+            config["DT_INICIO"] = dt_palestra
+            config["DATA_FIM"] = data_str
+            config["DT_FIM"] = dt_palestra
+        except Exception:
+            erros.append(f"[ERRO] 'Data da palestra' inválida: '{data_str}'. Use DD/MM/AAAA.")
+
+    config["LOCAL_EMISSAO"] = ""
+    config["DATA_EMISSAO"] = ""
+    config["DT_EMISSAO"] = None
+    config["PERCENTUAL_MINIMO_CARGA"] = 0.0
+    config["PERCENTUAL_MINIMO_ENCONTROS"] = 0.0
+
+    tempo_min_raw = _extrair_valor_chave(raw, "tempo_minimo_presenca_minutos", "TEMPO_MINIMO_PRESENCA_MINUTOS", padrao=30)
+    try:
+        tempo_min = int(tempo_min_raw)
+        if tempo_min < 0:
+            erros.append("[ERRO] 'Permanência mínima (minutos)' não pode ser negativo.")
+        config["TEMPO_MINIMO_PRESENCA_MINUTOS"] = tempo_min
+    except (ValueError, TypeError):
+        erros.append(f"[ERRO] 'Permanência mínima (minutos)' deve ser inteiro, recebido: '{tempo_min_raw}'.")
+
+    _validar_horarios_e_encontros(raw, config, erros)
+    config["JUSTIFICATIVAS"] = []
+    config["IGNORAR_EMAILS"] = normalizar_lista_emails(
+        _extrair_valor_chave(raw, "ignorar_emails", "IGNORAR_EMAILS", padrao=[])
+    )
+    config["ASSUNTO_EMAIL"] = ""
+    config["CORPO_EMAIL"] = ""
+
+
 def validar_curso_config(config_input: Union[CursoConfig, Dict[str, Any]]) -> Dict[str, Any]:
     """
     Valida regras de negócio de um CursoConfig (ou dicionário equivalente).
@@ -238,11 +310,20 @@ def validar_curso_config(config_input: Union[CursoConfig, Dict[str, Any]]) -> Di
     erros: List[str] = []
     config: Dict[str, Any] = {}
 
-    _validar_identificacao_e_financeiro(raw, config, erros)
-    _validar_datas_e_emissao(raw, config, erros)
-    _validar_criterios_aprovacao(raw, config, erros)
-    _validar_horarios_e_encontros(raw, config, erros)
-    _validar_justificativas_e_email(raw, config, erros)
+    tipo_raw = str(_extrair_valor_chave(raw, "tipo_evento", "TIPO_EVENTO", padrao=TIPO_EVENTO_CURSO)).strip().lower()
+    tipo_evento = tipo_raw if tipo_raw in TIPOS_EVENTO_VALIDOS else TIPO_EVENTO_CURSO
+    config["TIPO_EVENTO"] = tipo_evento
+    config["PALESTRANTE"] = str(_extrair_valor_chave(raw, "palestrante", "PALESTRANTE", padrao="")).strip()
+    config["OBSERVACOES"] = str(_extrair_valor_chave(raw, "observacoes", "OBSERVACOES", padrao="")).strip()
+
+    if tipo_evento == TIPO_EVENTO_PALESTRA:
+        _validar_palestra_config(raw, config, erros)
+    else:
+        _validar_identificacao_e_financeiro(raw, config, erros)
+        _validar_datas_e_emissao(raw, config, erros)
+        _validar_criterios_aprovacao(raw, config, erros)
+        _validar_horarios_e_encontros(raw, config, erros)
+        _validar_justificativas_e_email(raw, config, erros)
 
     if erros:
         raise ConfigValidationError(erros)

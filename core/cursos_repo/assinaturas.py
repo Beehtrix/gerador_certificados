@@ -143,30 +143,44 @@ def _calcular_componentes_relatorio(
     arq_serv = obter_caminho_servidores_global(raiz_alvo) if raiz_alvo is not None else None
     serv_payload = _sha256_arquivo(arq_serv) if (arq_serv is not None and existe_com_fallback(arq_serv)) else "NONE"
 
-    justs = sorted(
-        [
-            j.arquivo_encontro.strip(),
-            j.email.strip().lower(),
-            j.nome.strip().upper(),
-            int(j.tempo_abonado_segundos),
-            j.motivo.strip(),
-        ]
-        for j in (config.justificativas or [])
-    )
+    if config.eh_palestra:
+        justs = []
+        cfg_payload = {
+            "tipo_evento": config.tipo_evento,
+            "nome_do_curso": str(config.nome_do_curso or "").strip(),
+            "palestrante": str(config.palestrante or "").strip(),
+            "observacoes": str(config.observacoes or "").strip(),
+            "carga_horaria": round(float(config.carga_horaria or 0.0), 4),
+            "custo_total_em_reais": round(float(config.custo_total_em_reais or 0.0), 2),
+            "data_inicio": str(config.data_inicio or "").strip(),
+            "tempo_minimo_presenca_minutos": int(config.tempo_minimo_presenca_minutos),
+            "ignorar_emails": [str(e).strip().lower() for e in (config.ignorar_emails or []) if str(e).strip()],
+        }
+    else:
+        justs = sorted(
+            [
+                j.arquivo_encontro.strip(),
+                j.email.strip().lower(),
+                j.nome.strip().upper(),
+                int(j.tempo_abonado_segundos),
+                j.motivo.strip(),
+            ]
+            for j in (config.justificativas or [])
+        )
 
-    cfg_payload = {
-        "nome_do_curso": str(config.nome_do_curso or "").strip(),
-        "carga_horaria": round(float(config.carga_horaria or 0.0), 4),
-        "custo_total_em_reais": round(float(config.custo_total_em_reais or 0.0), 2),
-        "data_inicio": str(config.data_inicio or "").strip(),
-        "data_fim": str(config.data_fim or "").strip(),
-        "local_emissao": str(config.local_emissao or "").strip(),
-        "data_emissao": str(config.data_emissao or "").strip(),
-        "percentual_minimo_carga": round(float(config.percentual_minimo_carga or 0.0), 4),
-        "percentual_minimo_encontros": round(float(config.percentual_minimo_encontros or 0.0), 4),
-        "tempo_minimo_presenca_minutos": int(config.tempo_minimo_presenca_minutos),
-        "ignorar_emails": [str(e).strip().lower() for e in (config.ignorar_emails or []) if str(e).strip()],
-    }
+        cfg_payload = {
+            "nome_do_curso": str(config.nome_do_curso or "").strip(),
+            "carga_horaria": round(float(config.carga_horaria or 0.0), 4),
+            "custo_total_em_reais": round(float(config.custo_total_em_reais or 0.0), 2),
+            "data_inicio": str(config.data_inicio or "").strip(),
+            "data_fim": str(config.data_fim or "").strip(),
+            "local_emissao": str(config.local_emissao or "").strip(),
+            "data_emissao": str(config.data_emissao or "").strip(),
+            "percentual_minimo_carga": round(float(config.percentual_minimo_carga or 0.0), 4),
+            "percentual_minimo_encontros": round(float(config.percentual_minimo_encontros or 0.0), 4),
+            "tempo_minimo_presenca_minutos": int(config.tempo_minimo_presenca_minutos),
+            "ignorar_emails": [str(e).strip().lower() for e in (config.ignorar_emails or []) if str(e).strip()],
+        }
 
     return {
         "arq": _hash_payload_json({"conv": arqs_conv, "pres": arqs_pres, "enc": encontros}),
@@ -301,7 +315,10 @@ def verificar_desatualizacao_relatorio(
             if comp_salvos.get(chave) != comp_atuais.get(chave):
                 if chave == "arq" and colunas_divergem:
                     continue
-                motivos.append(rotulo)
+                if chave == "cfg" and cfg.eh_palestra:
+                    motivos.append("dados ou critérios da palestra (Aba 2)")
+                else:
+                    motivos.append(rotulo)
         desatualizado = bool(motivos) or (cfg.assinatura_relatorio != _formatar_assinatura(comp_atuais))
     else:
         # Cursos legados sem assinatura salva ainda detectam modificações posteriores ao .xlsx

@@ -23,6 +23,11 @@ SUBPASTAS_SAIDA_CURSO = [
     "logs",
 ]
 
+SUBPASTAS_SAIDA_PALESTRA = [
+    "relatorio_presencas",
+    "logs",
+]
+
 
 def diretorio_gravavel(pasta: Path) -> bool:
     """Verifica se é possível criar e gravar arquivos no diretório informado."""
@@ -79,6 +84,11 @@ def obter_pasta_cursos(raiz: Path) -> Path:
     return Path(raiz) / "cursos"
 
 
+def obter_pasta_palestras(raiz: Path) -> Path:
+    """Retorna a pasta onde ficam os diretórios individuais de palestras."""
+    return Path(raiz) / "palestras"
+
+
 def obter_caminho_servidores_global(raiz: Path) -> Path:
     """Retorna o caminho esperado da planilha global de servidores."""
     return obter_pasta_global(raiz) / "servidores.xlsx"
@@ -95,11 +105,12 @@ def localizar_modelo_global(raiz: Path) -> Optional[Path]:
 
 
 def garantir_estrutura_raiz(raiz: Optional[Union[str, Path]] = None) -> Path:
-    """Garante que a raiz de dados e as subpastas global/ e cursos/ existam."""
+    """Garante que a raiz de dados e as subpastas global/, cursos/ e palestras/ existam."""
     raiz_path = obter_raiz_dados(raiz)
     garantir_diretorio(raiz_path)
     garantir_diretorio(obter_pasta_global(raiz_path))
     garantir_diretorio(obter_pasta_cursos(raiz_path))
+    garantir_diretorio(obter_pasta_palestras(raiz_path))
     return raiz_path
 
 
@@ -140,3 +151,17 @@ def garantir_estrutura_curso(diretorio_curso: Path) -> Path:
     for sub in SUBPASTAS_SAIDA_CURSO:
         garantir_diretorio(pasta_saida / sub)
     return curso_path
+
+
+def garantir_estrutura_palestra(diretorio_palestra: Path) -> Path:
+    """Cria as subpastas internas necessárias dentro de uma palestra (sem pastas de certificado)."""
+    palestra_path = Path(diretorio_palestra)
+    garantir_diretorio(palestra_path)
+    garantir_diretorio(obter_pasta_entrada_curso(palestra_path))
+    garantir_diretorio(obter_pasta_convidados_curso(palestra_path))
+    garantir_diretorio(obter_pasta_presencas_curso(palestra_path))
+    pasta_saida = obter_pasta_saida_curso(palestra_path)
+    garantir_diretorio(pasta_saida)
+    for sub in SUBPASTAS_SAIDA_PALESTRA:
+        garantir_diretorio(pasta_saida / sub)
+    return palestra_path

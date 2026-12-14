@@ -1,10 +1,11 @@
 """Importação de listas, pré-leitura de resumos para autopreenchimento e horários dos encontros."""
 
 from pathlib import Path
-from typing import List, Union
+from typing import List, Optional, Union
 
 from core.app_paths import (
     garantir_estrutura_curso,
+    garantir_estrutura_palestra,
     obter_caminho_curso_json,
     obter_pasta_convidados_curso,
     obter_pasta_presencas_curso,
@@ -105,18 +106,30 @@ def sincronizar_encontros_e_autopreencher(
     editados = set(cfg.campos_editados_manualmente)
 
     if novos_encontros:
-        total_medio_seg = sum(e.tempo_medio_segundos for e in novos_encontros)
-        if "carga_horaria" not in editados and total_medio_seg > 0:
-            cfg.carga_horaria = _segundos_para_horas_arredondadas(total_medio_seg)
+        if cfg.eh_palestra:
+            enc_p = novos_encontros[0]
+            dur_base = enc_p.duracao_segundos if enc_p.duracao_segundos > 0 else enc_p.tempo_medio_segundos
+            if "carga_horaria" not in editados and dur_base > 0:
+                cfg.carga_horaria = _segundos_para_horas_arredondadas(dur_base)
 
-        datas_validas = [e.data_detectada for e in novos_encontros if e.data_detectada]
-        if datas_validas:
-            if "data_inicio" not in editados:
+            datas_validas = [e.data_detectada for e in novos_encontros if e.data_detectada]
+            if datas_validas and "data_inicio" not in editados:
                 cfg.data_inicio = datas_validas[0]
-            if "data_fim" not in editados:
-                cfg.data_fim = datas_validas[-1]
-            if "data_emissao" not in editados:
-                cfg.data_emissao = datas_validas[-1]
+                cfg.data_fim = datas_validas[0]
+                cfg.data_emissao = ""
+        else:
+            total_medio_seg = sum(e.tempo_medio_segundos for e in novos_encontros)
+            if "carga_horaria" not in editados and total_medio_seg > 0:
+                cfg.carga_horaria = _segundos_para_horas_arredondadas(total_medio_seg)
+
+            datas_validas = [e.data_detectada for e in novos_encontros if e.data_detectada]
+            if datas_validas:
+                if "data_inicio" not in editados:
+                    cfg.data_inicio = datas_validas[0]
+                if "data_fim" not in editados:
+                    cfg.data_fim = datas_validas[-1]
+                if "data_emissao" not in editados:
+                    cfg.data_emissao = datas_validas[-1]
     else:
         if "carga_horaria" not in editados:
             cfg.carga_horaria = 0.0
@@ -141,7 +154,13 @@ def importar_convidados(diretorio_curso: Path, origem: Union[str, Path]) -> Curs
     if origem_path.suffix.lower() != ".csv":
         raise ValueError("A lista de convidados deve estar no formato .csv.")
 
-    garantir_estrutura_curso(diretorio_curso)
+    caminho_json = obter_caminho_curso_json(diretorio_curso)
+    cfg = carregar_curso_json(caminho_json)
+    if cfg.eh_palestra:
+        garantir_estrutura_palestra(diretorio_curso)
+    else:
+        garantir_estrutura_curso(diretorio_curso)
+
     pasta_conv = obter_pasta_convidados_curso(diretorio_curso)
     for antigo in listar_arquivos_validos(pasta_conv, (".csv",)):
         _limpar_arquivo(antigo)
@@ -149,8 +168,6 @@ def importar_convidados(diretorio_curso: Path, origem: Union[str, Path]) -> Curs
     destino = pasta_conv / "convidados.csv"
     copiar_arquivo_com_fallback(origem_path, destino)
 
-    caminho_json = obter_caminho_curso_json(diretorio_curso)
-    cfg = carregar_curso_json(caminho_json)
     cfg.convidados_nome_original = origem_path.name
     salvar_curso_json(caminho_json, cfg)
     return cfg
@@ -173,11 +190,26 @@ def importar_listas_presenca(
     diretorio_curso: Path,
     origens: List[Union[str, Path]],
     forcar_recalculo: bool = False,
+    substituir_existentes: Optional[bool] = None,
 ) -> CursoConfig:
-    """Copia uma ou mais listas de presença (.csv/.tsv/.txt) para entrada/presencas/ e autopreenche."""
-    garantir_estrutura_curso(diretorio_curso)
+    """
+    Copia uma ou mais listas de presença (.csv/.tsv/.txt) para entrada/presencas/ e autopreenche.
+    Em palestras (ou quando substituir_existentes=True), mantém apenas 1 lista de presença,
+    substituindo a anterior.
+    """
+    caminho_json = obter_caminho_curso_json(diretorio_curso)
+    cfg = carregar_curso_json(caminho_json) if existe_com_fallback(caminho_json) else CursoConfig()
+    if substituir_existentes is None:
+        substituir_existentes = cfg.eh_palestra
+
+    if cfg.eh_palestra:
+        garantir_estrutura_palestra(diretorio_curso)
+    else:
+        garantir_estrutura_curso(diretorio_curso)
+
     pasta_pres = obter_pasta_presencas_curso(diretorio_curso)
 
+    validos: List[Path] = []
     for item in origens:
         origem_path = Path(item)
         if not existe_com_fallback(origem_path) or not origem_path.is_file():
@@ -187,7 +219,15 @@ def importar_listas_presenca(
         ext = origem_path.suffix.lower()
         if ext not in (".csv", ".tsv", ".txt"):
             raise ValueError(f"Formato inválido para lista de presença '{origem_path.name}'. Use .csv, .tsv ou .txt.")
+        validos.append(origem_path)
 
+    if substituir_existentes and validos:
+        for antigo in listar_arquivos_validos(pasta_pres, (".csv", ".tsv", ".txt")):
+            _limpar_arquivo(antigo)
+        validos = [validos[0]]
+
+    for origem_path in validos:
+        ext = origem_path.suffix.lower()
         nome_limpo = sanitizar_nome_arquivo(origem_path.stem) + ext
         destino = pasta_pres / nome_limpo
         copiar_arquivo_com_fallback(origem_path, destino)

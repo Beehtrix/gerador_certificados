@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 from core.caminhos import (
     abrir_arquivo,
@@ -18,10 +19,14 @@ from core.caminhos import (
 from core.presenca.excel_abas import (
     formatar_aba_certificacao,
     formatar_aba_custos,
+    formatar_aba_custos_palestra,
     formatar_aba_indicadores,
+    formatar_aba_indicadores_palestra,
     formatar_aba_interacoes_encontro,
     formatar_aba_interacoes_participante,
+    formatar_aba_participantes_palestra,
     formatar_aba_presencas,
+    formatar_aba_uorg_palestra,
 )
 from core.presenca.excel_helpers import borda_fina_cinza
 
@@ -64,6 +69,7 @@ def alinhar_colunas(planilha):
                     "Microfone",
                     "Presenças com microfone",
                     "Mãos levantadas",
+                    "Mãos",
                     "Total Reações",
                     "Quantidade de reações",
                     "ID",
@@ -79,12 +85,27 @@ def alinhar_colunas(planilha):
                     "Levantou a mão",
                     "Reações",
                     "CH Total",
+                    "Tempo",
+                    "Tempo na Palestra",
+                    "% Duração",
+                    "% da Duração",
+                    "Status",
+                    "Convidado",
+                    "Participantes totais",
+                    "Participantes válidos",
+                    "% do Total",
                 )
                 or nome_col.startswith("Encontro ")
                 or nome_col.startswith("Comparecimento")
                 or nome_col.startswith("Apto")
             ):
                 celula.alignment = Alignment(horizontal="center", vertical="center")
+                if nome_col in ("% Duração", "% da Duração"):
+                    celula.number_format = "0.0%"
+                elif nome_col == "% do Total":
+                    celula.number_format = "0.0%"
+                elif nome_col in ("Tempo", "Tempo na Palestra"):
+                    celula.number_format = "hh:mm:ss"
             elif nome_col == "% da CH Total":
                 celula.alignment = Alignment(horizontal="center", vertical="center")
                 celula.number_format = "0.00%"
@@ -190,7 +211,7 @@ def formatar_aba_informacoes(planilha, estilos):
                     cel_conf.number_format = "0.0%"
             except (ValueError, TypeError):
                 pass
-        elif "Carga Horária" in item_nome:
+        elif "Carga Horária" in item_nome or "Duração Prevista" in item_nome:
             try:
                 val_limpo = str(cel_conf.value or "").replace("horas", "").replace("hora", "").strip().replace(",", ".")
                 num_ch = float(val_limpo)
@@ -213,7 +234,7 @@ def formatar_aba_informacoes(planilha, estilos):
 
 def ajustar_largura_colunas(planilha):
     """Ajusta automaticamente a largura de cada coluna."""
-    if planilha.title == "Informações do Curso":
+    if planilha.title in ("Informações do Curso", "Informações da Palestra"):
         for coluna in planilha.columns:
             letra = coluna[0].column_letter
             maior = 0
@@ -221,9 +242,10 @@ def ajustar_largura_colunas(planilha):
                 if c.value is None:
                     continue
                 # Se for porcentagem numérica (ex: 0.75), calcula o tamanho baseado na representação formatada (ex: '75%')
-                if isinstance(c.value, float) and "Percentual" in str(planilha.cell(row=c.row, column=1).value or ""):
+                rot_a = str(planilha.cell(row=c.row, column=1).value or "")
+                if isinstance(c.value, float) and "Percentual" in rot_a:
                     tam = len(f"{int(c.value * 100)}%")
-                elif isinstance(c.value, (int, float)) and "Carga Horária" in str(planilha.cell(row=c.row, column=1).value or ""):
+                elif isinstance(c.value, (int, float)) and ("Carga Horária" in rot_a or "Duração Prevista" in rot_a):
                     tam = len(f"{int(c.value)} horas")
                 else:
                     tam = len(str(c.value))
@@ -246,11 +268,50 @@ def ajustar_largura_colunas(planilha):
             planilha.column_dimensions["B"].width = 24
         return
 
+    if planilha.title == "Participação por UORG":
+        maior_uorg = max((len(str(c.value)) for c in planilha["A"] if c.value is not None), default=12)
+        planilha.column_dimensions["A"].width = min(max(maior_uorg + 3, 16), 55)
+        planilha.column_dimensions["B"].width = 20
+        planilha.column_dimensions["C"].width = 14
+        return
+
+    if planilha.title == "Participantes":
+        ajustar_larguras_participantes_palestra(planilha)
+        return
+
     for coluna in planilha.columns:
         maior = max((len(str(c.value)) for c in coluna if c.value is not None), default=0)
         letra = coluna[0].column_letter
         largura = min(maior + 3, 50)
         planilha.column_dimensions[letra].width = max(largura, 12)
+
+
+def ajustar_larguras_participantes_palestra(planilha) -> None:
+    """
+    Compacta horizontalmente a aba 'Participantes' da Palestra mantendo
+    todos os títulos do cabeçalho em uma única linha (sem quebra de linha)
+    e sem cortar informações das células.
+    """
+    alinh_cab = Alignment(horizontal="center", vertical="center", wrap_text=False)
+
+    for col_idx in range(1, planilha.max_column + 1):
+        cel_cab = planilha.cell(row=1, column=col_idx)
+        cel_cab.alignment = alinh_cab
+        cab = str(cel_cab.value or "").strip()
+        letra = get_column_letter(col_idx)
+
+        if cab in ("Tempo", "Tempo na Palestra"):
+            maior_dado = 8  # formato "00:00:00"
+        elif cab in ("% Duração", "% da Duração"):
+            maior_dado = 6  # formato "100.0%"
+        else:
+            maior_dado = max(
+                (len(str(planilha.cell(row=r, column=col_idx).value or "")) for r in range(2, planilha.max_row + 1)),
+                default=0,
+            )
+
+        largura = min(max(len(cab) + 3.0, maior_dado + 2.5), 55.0)
+        planilha.column_dimensions[letra].width = max(largura, 7.5)
 
 
 def formatar_cabecalho(planilha, estilos):
@@ -455,3 +516,93 @@ def exportar_excel(
         # Fallback para caminho estendido do Windows (\\?\) caso o caminho ultrapasse MAX_PATH
         caminho_ext = caminho_estendido(caminho_alvo)
         _gravar(caminho_ext)
+
+
+def formatar_workbook_palestra(
+    workbook,
+    mapa_valores_cacheados: Optional[Dict[str, Dict[str, Any]]] = None,
+):
+    """Aplica formatação e fórmulas dinâmicas às abas do relatório de Palestra."""
+    estilos = criar_estilos()
+
+    for sheet in workbook.worksheets:
+        formatar_cabecalho(sheet, estilos)
+        formatar_linhas(sheet, estilos)
+        alinhar_colunas(sheet)
+        ajustar_largura_colunas(sheet)
+
+    if "Informações da Palestra" in workbook.sheetnames:
+        formatar_aba_informacoes(workbook["Informações da Palestra"], estilos)
+
+    if "Participantes" in workbook.sheetnames:
+        formatar_aba_participantes_palestra(
+            workbook["Participantes"],
+            estilos,
+            workbook=workbook,
+            mapa_cacheados=mapa_valores_cacheados,
+        )
+
+    if "Indicadores" in workbook.sheetnames:
+        formatar_aba_indicadores_palestra(
+            workbook["Indicadores"],
+            estilos,
+            workbook=workbook,
+            mapa_cacheados=mapa_valores_cacheados,
+        )
+
+    if "Participação por UORG" in workbook.sheetnames:
+        formatar_aba_uorg_palestra(
+            workbook["Participação por UORG"],
+            estilos,
+            workbook=workbook,
+            mapa_cacheados=mapa_valores_cacheados,
+        )
+
+    if "Custos" in workbook.sheetnames:
+        formatar_aba_custos_palestra(
+            workbook["Custos"],
+            estilos,
+            workbook=workbook,
+            mapa_cacheados=mapa_valores_cacheados,
+        )
+
+
+def exportar_excel_palestra(
+    caminho_saida: Union[str, Path],
+    df_indicadores: pd.DataFrame,
+    df_participantes: pd.DataFrame,
+    df_uorg: Optional[pd.DataFrame] = None,
+    df_custos: Optional[pd.DataFrame] = None,
+    df_informacoes: Optional[pd.DataFrame] = None,
+) -> Path:
+    """Salva o relatório Excel formatado de uma Palestra com 4 a 5 abas e cache XML."""
+    caminho_alvo = Path(caminho_saida)
+    nome_seguro = sanitizar_nome_arquivo(caminho_alvo.stem) + caminho_alvo.suffix
+    caminho_alvo = caminho_alvo.parent / nome_seguro
+    garantir_diretorio(caminho_alvo.parent)
+
+    def _gravar(caminho_final):
+        mapa_valores_cacheados: Dict[str, Dict[str, Any]] = {}
+        with pd.ExcelWriter(caminho_final, engine="openpyxl") as writer:
+            df_participantes.to_excel(writer, sheet_name="Participantes", index=False)
+            df_indicadores.to_excel(writer, sheet_name="Indicadores", index=False)
+            if df_uorg is not None:
+                df_uorg.to_excel(writer, sheet_name="Participação por UORG", index=False)
+            if df_custos is not None and not df_custos.empty:
+                df_custos.to_excel(writer, sheet_name="Custos", index=False)
+            if df_informacoes is not None and not df_informacoes.empty:
+                df_informacoes.to_excel(writer, sheet_name="Informações da Palestra", index=False)
+
+            formatar_workbook_palestra(
+                writer.book,
+                mapa_valores_cacheados=mapa_valores_cacheados,
+            )
+
+        injetar_valores_cacheados_xml(caminho_final, mapa_valores_cacheados)
+
+    try:
+        _gravar(caminho_alvo)
+    except (FileNotFoundError, OSError):
+        _gravar(caminho_estendido(caminho_alvo))
+
+    return caminho_alvo

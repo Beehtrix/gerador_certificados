@@ -4,7 +4,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Border, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from core.presenca.excel_helpers import (
@@ -572,3 +572,272 @@ def formatar_aba_presencas(
     _mesclar_cabecalhos_presencas(planilha, num_encontros, datas_encontros, estilos)
     _estilizar_linhas_presencas(planilha, num_encontros, estilos)
     _ajustar_larguras_presencas(planilha, num_encontros)
+
+
+def formatar_aba_participantes_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
+    """
+    Formata a aba 'Participantes' do relatório de Palestra:
+    - Converte 'Tempo na Palestra' para tempo nativo hh:mm:ss
+    - Injeta fórmula dinâmica com cache XML em '% da Duração'
+    - Aplica destaque visual condicional por Status ('Presente', 'Tempo insuficiente', 'Ausente')
+    """
+    cabs = listar_cabecalhos(planilha)
+    col_tempo = encontrar_coluna(cabs, exatos=("Tempo", "Tempo na Palestra"))
+    col_pct = encontrar_coluna(cabs, exatos=("% Duração", "% da Duração"))
+    col_status = encontrar_coluna(cabs, exatos=("Status",))
+    col_conv = encontrar_coluna(cabs, exatos=("Convidado",))
+
+    mapa_info = (
+        mapear_linhas_por_rotulo(workbook["Informações da Palestra"])
+        if workbook is not None and "Informações da Palestra" in workbook.sheetnames
+        else {}
+    )
+    r_dur_info = mapa_info.get("Duração Prevista", 5)
+
+    for num_linha in range(2, planilha.max_row + 1):
+        if col_tempo:
+            cel_t = planilha[f"{col_tempo}{num_linha}"]
+            if isinstance(cel_t.value, str) and ":" in cel_t.value:
+                cel_t.value = tempo_em_segundos(cel_t.value) / 86400.0
+            cel_t.number_format = "hh:mm:ss"
+
+        if col_pct and col_tempo and workbook is not None and "Informações da Palestra" in workbook.sheetnames:
+            formula_pct = f"=IF('Informações da Palestra'!$B${r_dur_info}>0, ({col_tempo}{num_linha}*24)/'Informações da Palestra'!$B${r_dur_info}, 0)"
+            atribuir_formula_com_cache(
+                planilha,
+                planilha[f"{col_pct}{num_linha}"],
+                formula_pct,
+                mapa_cacheados,
+                number_format="0.0%",
+                centralizar=True,
+            )
+
+    if col_status and planilha.max_row >= 2:
+        faixa = f"{col_status}2:{col_status}{planilha.max_row}"
+        for valor, cor_txt, fundo_par, fundo_impar, eh_italico in (
+            ("Presente", "168821", "DCF5E3", "F0FDF4", False),
+            ("Tempo insuficiente", "9C6500", "FDE9A4", "FEF3C7", True),
+            ("Ausente", "C62828", "FFD6DC", "FFEBEE", False),
+        ):
+            fonte = Font(color=cor_txt, bold=(valor != "Presente"), italic=eh_italico)
+            for paridade, fundo in enumerate((fundo_par, fundo_impar)):
+                planilha.conditional_formatting.add(
+                    faixa,
+                    FormulaRule(
+                        formula=[f'AND(TRIM(${col_status}2)="{valor}",MOD(ROW(),2)={paridade})'],
+                        font=fonte,
+                        fill=PatternFill(fill_type="solid", fgColor=fundo, bgColor=fundo),
+                        stopIfTrue=True,
+                    ),
+                )
+
+    if col_conv and planilha.max_row >= 2:
+        faixa_conv = f"{col_conv}2:{col_conv}{planilha.max_row}"
+        fonte_nao_conv = Font(color="155EEF", bold=True)
+        for paridade, fundo in enumerate(("DBEAFE", "EFF6FF")):
+            planilha.conditional_formatting.add(
+                faixa_conv,
+                FormulaRule(
+                    formula=[f'AND(TRIM(${col_conv}2)="Não",MOD(ROW(),2)={paridade})'],
+                    font=fonte_nao_conv,
+                    fill=PatternFill(fill_type="solid", fgColor=fundo, bgColor=fundo),
+                    stopIfTrue=True,
+                ),
+            )
+
+
+def formatar_aba_indicadores_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
+    """Formata a aba 'Indicadores' da Palestra com fórmulas dinâmicas e cache XML."""
+    planilha.row_dimensions[1].height = 28
+    mapa_linhas = mapear_linhas_por_rotulo(planilha)
+
+    if workbook is not None and "Participantes" in workbook.sheetnames:
+        ws_part = workbook["Participantes"]
+        cabs_p = listar_cabecalhos(ws_part)
+        col_nome = encontrar_coluna(cabs_p, exatos=("Nome",), default="A") or "A"
+        col_tempo = encontrar_coluna(cabs_p, exatos=("Tempo", "Tempo na Palestra"), default="D") or "D"
+        col_status = encontrar_coluna(cabs_p, exatos=("Status",), default="F") or "F"
+        col_conv = encontrar_coluna(cabs_p, exatos=("Convidado",))
+        col_cam = encontrar_coluna(cabs_p, exatos=("Câmera",), default="G") or "G"
+        col_mic = encontrar_coluna(cabs_p, exatos=("Microfone",), default="H") or "H"
+        col_maos = encontrar_coluna(cabs_p, exatos=("Mãos", "Mãos levantadas"), default="I") or "I"
+        col_reac = encontrar_coluna(cabs_p, exatos=("Reações",), default="J") or "J"
+
+        r_conv = mapa_linhas.get("Convidados / inscritos")
+        r_tot = mapa_linhas.get("Participantes totais") or mapa_linhas.get("Participantes válidos")
+        r_dur_prev = mapa_linhas.get("Duração prevista")
+        r_tm = mapa_linhas.get("Tempo médio de participação")
+
+        denom_uniao = f"MAX(0, COUNTA('Participantes'!{col_nome}:{col_nome}) - 1)"
+        formula_conv = (
+            f'=COUNTIF(\'Participantes\'!{col_conv}:{col_conv}, "Sim")'
+            if col_conv
+            else f"={denom_uniao}"
+        )
+        formulas: List[Tuple[str, bool, str]] = [
+            ("Convidados / inscritos", True, formula_conv),
+            ("Participantes totais", True, f'=COUNTIF(\'Participantes\'!{col_status}:{col_status}, "Presente")'),
+            ("Entradas abaixo do tempo mínimo", True, f'=COUNTIF(\'Participantes\'!{col_status}:{col_status}, "Tempo insuficiente")'),
+            ("Tempo médio de participação", True, f'=IFERROR(AVERAGEIF(\'Participantes\'!{col_status}:{col_status}, "Presente", \'Participantes\'!{col_tempo}:{col_tempo}), 0)'),
+            ("Total de mãos levantadas", True, f"=SUM('Participantes'!{col_maos}:{col_maos})"),
+            ("Total de reações", True, f"=SUM('Participantes'!{col_reac}:{col_reac})"),
+        ]
+        if col_conv:
+            formulas.append((
+                "Participantes não convidados",
+                True,
+                f'=COUNTIFS(\'Participantes\'!{col_conv}:{col_conv}, "Não", \'Participantes\'!{col_status}:{col_status}, "Presente")',
+            ))
+        if r_tot and "Taxa de comparecimento" in mapa_linhas:
+            formula_taxa = f"=IF({denom_uniao}>0, B{r_tot}/{denom_uniao}, 0)"
+            formulas.append(("Taxa de comparecimento", True, formula_taxa))
+        if "Informações da Palestra" in workbook.sheetnames:
+            mapa_info = mapear_linhas_por_rotulo(workbook["Informações da Palestra"])
+            r_dur_info = mapa_info.get("Duração Prevista")
+            if r_dur_info:
+                formulas.append(("Duração prevista", True, f"='Informações da Palestra'!$B${r_dur_info}/24"))
+        if r_dur_prev and r_tm:
+            formulas.append(("Taxa média de retenção", True, f"=IF(B{r_dur_prev}>0, B{r_tm}/B{r_dur_prev}, 0)"))
+        if r_tot:
+            formulas.append(("Participações com Câmera", True, f'=IF(B{r_tot}>0, COUNTIFS(\'Participantes\'!{col_status}:{col_status}, "Presente", \'Participantes\'!{col_cam}:{col_cam}, "Sim")/B{r_tot}, 0)'))
+            formulas.append(("Participações com Microfone", True, f'=IF(B{r_tot}>0, COUNTIFS(\'Participantes\'!{col_status}:{col_status}, "Presente", \'Participantes\'!{col_mic}:{col_mic}, "Sim")/B{r_tot}, 0)'))
+
+        for rotulo, condicao, formula in formulas:
+            if condicao and rotulo in mapa_linhas:
+                atribuir_formula_com_cache(planilha, planilha.cell(row=mapa_linhas[rotulo], column=2), formula, mapa_cacheados)
+
+    borda = borda_fina_cinza()
+    for num_linha in range(2, planilha.max_row + 1):
+        planilha.row_dimensions[num_linha].height = 24
+        cor_fundo = estilos["linha_par"] if num_linha % 2 == 0 else estilos["linha_impar"]
+        cel_ind = planilha.cell(row=num_linha, column=1)
+        cel_res = planilha.cell(row=num_linha, column=2)
+        aplicar_estilo_linha_chave_valor(cel_ind, cel_res, cor_fundo, borda)
+
+        ind_nome = str(cel_ind.value or "")
+        if any(termo in ind_nome for termo in ("Taxa", "Participações", "%")):
+            cel_res.number_format = "0.0%"
+            cel_res.font = Font(name="Calibri", size=11, bold=True, color="000000")
+        elif any(termo in ind_nome for termo in ("Duração", "Tempo médio")):
+            cel_res.number_format = "hh:mm:ss"
+            cel_res.font = Font(name="Calibri", size=11, bold=False, color="000000")
+        else:
+            cel_res.number_format = "0"
+            cel_res.font = Font(name="Calibri", size=11, bold=False, color="000000")
+
+
+def formatar_aba_uorg_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
+    """Formata a aba 'Participação por UORG' da Palestra com fórmulas dinâmicas."""
+    sem_borda = Border()
+    for col_idx in range(1, planilha.max_column + 1):
+        planilha.cell(row=1, column=col_idx).border = sem_borda
+
+    cabs = listar_cabecalhos(planilha)
+    col_uorg_dest = encontrar_coluna(cabs, exatos=("UORG",), default="A") or "A"
+    col_qtd = encontrar_coluna(cabs, exatos=("Participantes totais", "Participantes válidos"), default="B") or "B"
+    col_pct = encontrar_coluna(cabs, exatos=("% do Total",), default="C") or "C"
+
+    r_tot_ind = None
+    col_uorg_p = "B"
+    col_status_p = "F"
+    if workbook is not None:
+        if "Indicadores" in workbook.sheetnames:
+            mapa_ind_uorg = mapear_linhas_por_rotulo(workbook["Indicadores"])
+            r_tot_ind = mapa_ind_uorg.get("Participantes totais") or mapa_ind_uorg.get("Participantes válidos")
+        if "Participantes" in workbook.sheetnames:
+            cabs_p = listar_cabecalhos(workbook["Participantes"])
+            col_uorg_p = encontrar_coluna(cabs_p, exatos=("UORG",), default="B") or "B"
+            col_status_p = encontrar_coluna(cabs_p, exatos=("Status",), default="F") or "F"
+
+    for num_linha in range(2, planilha.max_row + 1):
+        cor_fundo = estilos["linha_par"] if num_linha % 2 == 0 else estilos["linha_impar"]
+        for col_idx in range(1, planilha.max_column + 1):
+            cel = planilha.cell(row=num_linha, column=col_idx)
+            cel.fill = cor_fundo
+            cel.border = sem_borda
+            cel.alignment = alinhamento_esquerda() if col_idx == 1 else alinhamento_central()
+
+        if workbook is not None and "Participantes" in workbook.sheetnames:
+            atribuir_formula_com_cache(
+                planilha,
+                planilha[f"{col_qtd}{num_linha}"],
+                f'=COUNTIFS(\'Participantes\'!{col_uorg_p}:{col_uorg_p}, {col_uorg_dest}{num_linha}, \'Participantes\'!{col_status_p}:{col_status_p}, "Presente")',
+                mapa_cacheados,
+                number_format="0",
+                centralizar=True,
+            )
+            if r_tot_ind:
+                atribuir_formula_com_cache(
+                    planilha,
+                    planilha[f"{col_pct}{num_linha}"],
+                    f"=IF(Indicadores!$B${r_tot_ind}>0, {col_qtd}{num_linha}/Indicadores!$B${r_tot_ind}, 0)",
+                    mapa_cacheados,
+                    number_format="0.0%",
+                    centralizar=True,
+                )
+
+
+def formatar_aba_custos_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
+    """Formata a aba 'Custos' da Palestra com vínculos dinâmicos a Indicadores e cache XML."""
+    planilha.row_dimensions[1].height = 28
+    mapa_linhas = mapear_linhas_por_rotulo(planilha)
+
+    if workbook is not None and "Indicadores" in workbook.sheetnames:
+        mapa_ind = mapear_linhas_por_rotulo(workbook["Indicadores"])
+        for rotulo in (
+            "Convidados / inscritos",
+            "Participantes totais",
+            "Duração prevista",
+            "Duração realizada",
+            "Tempo médio de participação",
+        ):
+            if rotulo in mapa_linhas and rotulo in mapa_ind:
+                atribuir_formula_com_cache(
+                    planilha,
+                    planilha.cell(row=mapa_linhas[rotulo], column=2),
+                    f"=Indicadores!B{mapa_ind[rotulo]}",
+                    mapa_cacheados,
+                )
+
+    r_conv = mapa_linhas.get("Convidados / inscritos")
+    r_tot = mapa_linhas.get("Participantes totais") or mapa_linhas.get("Participantes válidos", 2)
+    r_custo = mapa_linhas.get("Custo total", 3)
+    r_dur_prev = mapa_linhas.get("Duração prevista", 4)
+    r_dur_real = mapa_linhas.get("Duração realizada", 5)
+    r_tm = mapa_linhas.get("Tempo médio de participação", 6)
+
+    formulas_custos: Dict[str, str] = {
+        "Custo por participante": f"=IF(B{r_tot}>0, B{r_custo}/B{r_tot}, 0)",
+        "Custo por participante válido": f"=IF(B{r_tot}>0, B{r_custo}/B{r_tot}, 0)",
+        "Custo por hora prevista": f"=IF(B{r_dur_prev}*24>0, B{r_custo}/(B{r_dur_prev}*24), 0)",
+        "Custo por hora realizada": f"=IF(B{r_dur_real}*24>0, B{r_custo}/(B{r_dur_real}*24), IF(B{r_dur_prev}*24>0, B{r_custo}/(B{r_dur_prev}*24), 0))",
+        "Custo por hora de participação média": f"=IF(B{r_tm}*24>0, B{r_custo}/(B{r_tm}*24), 0)",
+    }
+    if r_conv:
+        formulas_custos["Custo por convidado"] = f"=IF(B{r_conv}>0, B{r_custo}/B{r_conv}, 0)"
+
+    borda = borda_fina_cinza()
+    for num_linha in range(2, planilha.max_row + 1):
+        planilha.row_dimensions[num_linha].height = 24
+        cor_fundo = estilos["linha_par"] if num_linha % 2 == 0 else estilos["linha_impar"]
+        cel_item = planilha.cell(row=num_linha, column=1)
+        cel_val = planilha.cell(row=num_linha, column=2)
+        aplicar_estilo_linha_chave_valor(cel_item, cel_val, cor_fundo, borda)
+
+        item_nome = str(cel_item.value or "").strip()
+        if item_nome in formulas_custos:
+            atribuir_formula_com_cache(planilha, cel_val, formulas_custos[item_nome], mapa_cacheados)
+
+        if "Custo" in item_nome:
+            if not str(cel_val.value or "").startswith("="):
+                num_moeda = converter_valor_numerico(cel_val.value, tokens_remover=("R$", "r$"))
+                if num_moeda is not None:
+                    cel_val.value = num_moeda
+            cel_val.number_format = '"R$" #,##0.00'
+            cel_val.font = Font(name="Calibri", size=11, bold=(item_nome == "Custo total"), color="000000")
+        elif any(termo in item_nome for termo in ("Duração", "Tempo médio")):
+            cel_val.number_format = "hh:mm:ss"
+            cel_val.font = Font(name="Calibri", size=11, bold=False, color="000000")
+        else:
+            cel_val.number_format = "0"
+            cel_val.font = Font(name="Calibri", size=11, bold=False, color="000000")

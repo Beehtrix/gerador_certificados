@@ -87,15 +87,15 @@ class TabArquivosWidget(QWidget):
         ent_layout.setContentsMargins(12, 8, 12, 8)
         ent_layout.setSpacing(6)
 
-        lbl_tit = QLabel("Arquivos de Entrada do Curso")
-        lbl_tit.setProperty("class", "SectionHeader")
-        lbl_sub = QLabel(
+        self.lbl_tit_entradas = QLabel("Arquivos de Entrada do Curso")
+        self.lbl_tit_entradas.setProperty("class", "SectionHeader")
+        self.lbl_sub_entradas = QLabel(
             "Arraste os arquivos do Teams para pré-preencher carga horária, datas e horários dos encontros."
         )
-        lbl_sub.setProperty("class", "MutedText")
-        lbl_sub.setWordWrap(True)
-        ent_layout.addWidget(lbl_tit)
-        ent_layout.addWidget(lbl_sub)
+        self.lbl_sub_entradas.setProperty("class", "MutedText")
+        self.lbl_sub_entradas.setWordWrap(True)
+        ent_layout.addWidget(self.lbl_tit_entradas)
+        ent_layout.addWidget(self.lbl_sub_entradas)
 
         drops_row = QHBoxLayout()
         drops_row.setSpacing(10)
@@ -132,15 +132,17 @@ class TabArquivosWidget(QWidget):
         enc_layout.setSpacing(6)
 
         topo_enc = QHBoxLayout()
-        lbl_enc = QLabel("Encontros Detectados e Horários Individuais")
-        lbl_enc.setProperty("class", "SectionHeader")
+        self.lbl_tit_encontros = QLabel("Encontros Detectados e Horários Individuais")
+        self.lbl_tit_encontros.setProperty("class", "SectionHeader")
         self.btn_recalcular = QPushButton("Recalcular pelos CSVs")
         self.btn_recalcular.clicked.connect(self._ao_recalcular_resumos)
-        topo_enc.addWidget(lbl_enc, 1)
+        topo_enc.addWidget(self.lbl_tit_encontros, 1)
         topo_enc.addWidget(self.btn_recalcular)
         enc_layout.addLayout(topo_enc)
 
-        lote_enc = QHBoxLayout()
+        self.widget_lote = QWidget()
+        lote_enc = QHBoxLayout(self.widget_lote)
+        lote_enc.setContentsMargins(0, 0, 0, 0)
         lote_enc.setSpacing(6)
         lbl_lote = QLabel("Aplicar horário em lote:")
         lbl_lote.setProperty("class", "MutedText")
@@ -167,15 +169,15 @@ class TabArquivosWidget(QWidget):
         lote_enc.addWidget(self.txt_todos_fim)
         lote_enc.addWidget(self.btn_aplicar_todos)
         lote_enc.addStretch(1)
-        enc_layout.addLayout(lote_enc)
+        enc_layout.addWidget(self.widget_lote)
 
-        lbl_dica_h = QLabel(
+        self.lbl_dica_h = QLabel(
             "Os horários vêm pré-preenchidos da Seção 1 (Resumo). "
             "Digite no padrão HH:MM (ex.: 08:30) ou clique nas setas ↑/↓ — intervalos e limites são ajustados automaticamente."
         )
-        lbl_dica_h.setProperty("class", "MutedText")
-        lbl_dica_h.setWordWrap(True)
-        enc_layout.addWidget(lbl_dica_h)
+        self.lbl_dica_h.setProperty("class", "MutedText")
+        self.lbl_dica_h.setWordWrap(True)
+        enc_layout.addWidget(self.lbl_dica_h)
 
         self.tabela_encontros = TabelaAutoExpansivel(0, 7)
         self.tabela_encontros.setHorizontalHeaderLabels([
@@ -242,6 +244,60 @@ class TabArquivosWidget(QWidget):
     def carregar_curso(self, pasta_curso: Path, cfg: CursoConfig) -> None:
         self._pasta_curso = pasta_curso
         self._cfg = cfg
+        eh_palestra = bool(cfg.eh_palestra)
+
+        if eh_palestra:
+            self.lbl_tit_entradas.setText("Arquivos de Entrada da Palestra")
+            self.lbl_sub_entradas.setText(
+                "Arraste a lista de presença do Teams (1 arquivo) para pré-preencher a data, duração prevista e horário."
+            )
+            self.drop_convidados.definir_configuracao(
+                titulo="Lista de Convidados / Inscritos (.csv) — Opcional",
+                dica="Opcional: lista ausentes e mantém quem acessou via link",
+                multiplos=False,
+            )
+            self.drop_presencas.definir_configuracao(
+                titulo="Lista de Presença do Teams (.csv / .tsv) — Obrigatória",
+                dica="Arraste 1 arquivo (enviar outro substitui o anterior)",
+                multiplos=False,
+            )
+            self.lbl_tit_encontros.setText("Lista de Presença Carregada e Recorte de Horário")
+            self.btn_recalcular.setText("Recalcular pelo CSV")
+            self.widget_lote.setVisible(False)
+            self.lbl_dica_h.setText(
+                "Os horários vêm pré-preenchidos da Seção 1 (Resumo). "
+                "Ajuste Horário Início / Fim no padrão HH:MM para descartar tempo de sala aberta antes ou depois da palestra."
+            )
+            self.tabela_encontros.setHorizontalHeaderLabels([
+                "Evento", "Arquivo", "Data", "Tempo Médio", "Horário Início", "Horário Fim", "Ação"
+            ])
+            self.btn_avancar.setText("Avançar para Configurações →")
+        else:
+            self.lbl_tit_entradas.setText("Arquivos de Entrada do Curso")
+            self.lbl_sub_entradas.setText(
+                "Arraste os arquivos do Teams para pré-preencher carga horária, datas e horários dos encontros."
+            )
+            self.drop_convidados.definir_configuracao(
+                titulo="Lista de Convidados (.csv)",
+                dica="Arraste o CSV de convocados do Teams ou clique aqui",
+                multiplos=False,
+            )
+            self.drop_presencas.definir_configuracao(
+                titulo="Listas de Presença (.csv / .tsv)",
+                dica="Arraste uma ou várias listas de encontros do Teams",
+                multiplos=True,
+            )
+            self.lbl_tit_encontros.setText("Encontros Detectados e Horários Individuais")
+            self.btn_recalcular.setText("Recalcular pelos CSVs")
+            self.widget_lote.setVisible(True)
+            self.lbl_dica_h.setText(
+                "Os horários vêm pré-preenchidos da Seção 1 (Resumo). "
+                "Digite no padrão HH:MM (ex.: 08:30) ou clique nas setas ↑/↓ — intervalos e limites são ajustados automaticamente."
+            )
+            self.tabela_encontros.setHorizontalHeaderLabels([
+                "Encontro", "Arquivo", "Data", "Tempo Médio", "Horário Início", "Horário Fim", "Ação"
+            ])
+            self.btn_avancar.setText("Avançar para Dados e Critérios →")
 
         # Estado da lista de convidados
         pasta_conv = obter_pasta_convidados_curso(pasta_curso)
@@ -249,13 +305,20 @@ class TabArquivosWidget(QWidget):
         if csvs_conv:
             nome_exibir = cfg.convidados_nome_original or csvs_conv[0].name
             self.drop_convidados.definir_carregado(f"Importado: {nome_exibir}")
+        elif eh_palestra:
+            self.drop_convidados.definir_opcional("Opcional — palestra aberta se não informada")
         else:
             self.drop_convidados.definir_pendente()
 
         # Estado das listas de presença
         qtd = len(cfg.encontros)
         if qtd > 0:
-            self.drop_presencas.definir_carregado(f"{qtd} lista(s) de presença carregada(s) (arraste mais para incluir)")
+            if eh_palestra:
+                self.drop_presencas.definir_carregado(
+                    f"Importado: {cfg.encontros[0].arquivo} (arraste outro para substituir)"
+                )
+            else:
+                self.drop_presencas.definir_carregado(f"{qtd} lista(s) de presença carregada(s) (arraste mais para incluir)")
         else:
             self.drop_presencas.definir_pendente()
 
@@ -270,11 +333,12 @@ class TabArquivosWidget(QWidget):
             if self._cfg is None:
                 return
 
+            eh_palestra = bool(self._cfg.eh_palestra)
             for idx, enc in enumerate(self._cfg.encontros):
                 row = self.tabela_encontros.rowCount()
                 self.tabela_encontros.insertRow(row)
 
-                item_enc = QTableWidgetItem(f"Encontro {idx + 1}")
+                item_enc = QTableWidgetItem("Palestra" if eh_palestra else f"Encontro {idx + 1}")
                 item_arq = QTableWidgetItem(enc.arquivo)
                 item_data = QTableWidgetItem(enc.data_detectada or "-")
                 tm_txt = segundos_em_formato_hh_mm_ss(enc.tempo_medio_segundos) if enc.tempo_medio_segundos > 0 else "-"
@@ -366,10 +430,16 @@ class TabArquivosWidget(QWidget):
             cfg_novo = importar_listas_presenca(self._pasta_curso, caminhos)
             self.carregar_curso(self._pasta_curso, cfg_novo)
             self.curso_atualizado.emit(cfg_novo)
-            self.log_solicitado.emit(
-                "sucesso",
-                f"{len(caminhos)} lista(s) de presença importada(s). Dados do curso pré-preenchidos.",
-            )
+            if self._cfg is not None and self._cfg.eh_palestra:
+                self.log_solicitado.emit(
+                    "sucesso",
+                    f"Lista de presença importada: {Path(caminhos[0]).name}. Dados da palestra pré-preenchidos.",
+                )
+            else:
+                self.log_solicitado.emit(
+                    "sucesso",
+                    f"{len(caminhos)} lista(s) de presença importada(s). Dados do curso pré-preenchidos.",
+                )
         except Exception as exc:
             QMessageBox.warning(self, "Erro ao importar presenças", str(exc))
 
