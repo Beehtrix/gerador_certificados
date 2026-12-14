@@ -141,23 +141,40 @@ class TestFormulasCompletas(unittest.TestCase):
 
     def test_formatacao_condicional_certificacao(self):
         ws = self.wb["Certificação"]
-        # Verifica se foram registradas regras de formatação condicional cobrindo G2:I4
+        # Zebra estática nas colunas comuns (par F2F2F2, ímpar FFFFFF) e nas colunas Apto sem borda branca
+        self.assertEqual(ws["A2"].fill.fgColor.rgb[-6:], "F2F2F2")
+        self.assertEqual(ws["A3"].fill.fgColor.rgb[-6:], "FFFFFF")
+        self.assertEqual(ws["A4"].fill.fgColor.rgb[-6:], "F2F2F2")
+        self.assertEqual(ws["G2"].fill.fgColor.rgb[-6:], "DCF5E3")
+        self.assertEqual(ws["G3"].fill.fgColor.rgb[-6:], "FFEBEE")
+        self.assertEqual(ws["G4"].fill.fgColor.rgb[-6:], "FFD6DC")
+        for coord in ("G2", "H2", "I2", "G3", "G4"):
+            borda = ws[coord].border
+            for lado in (borda.left, borda.right, borda.top, borda.bottom):
+                self.assertIsNone(lado.style if lado is not None else None)
+
+        # Verifica se foram registradas regras de formatação condicional zebradas cobrindo G2:I4
         cf_regras = list(ws.conditional_formatting)
         self.assertGreater(len(cf_regras), 0)
 
         faixas = [str(r.sqref) for r in cf_regras]
         self.assertTrue(any("G2:I" in f for f in faixas))
 
-        # Verifica se as regras possuem preenchimento (fill) com start_color e end_color e fonte (font)
+        # Verifica as 4 regras zebradas (APTO e NÃO APTO para linhas pares e ímpares)
         regras = [r for cf in cf_regras for r in cf.rules]
-        self.assertGreaterEqual(len(regras), 2)
-        for r in regras:
-            self.assertIsNotNone(r.dxf.fill)
-            self.assertEqual(r.dxf.fill.fill_type, "solid")
-            self.assertIsNotNone(r.dxf.fill.start_color)
-            self.assertIsNotNone(r.dxf.fill.end_color)
-            self.assertIsNotNone(r.dxf.font)
-            self.assertIsNotNone(r.dxf.font.color)
+        self.assertEqual(len(regras), 4)
+        por_formula = {r.formula[0]: r.dxf for r in regras}
+        for valor, cor_txt, fundo_par, fundo_impar in (
+            ("APTO", "168821", "DCF5E3", "F0FDF4"),
+            ("NÃO APTO", "C62828", "FFD6DC", "FFEBEE"),
+        ):
+            for paridade, fundo in enumerate((fundo_par, fundo_impar)):
+                estilo = por_formula[f'AND(TRIM(G2)="{valor}",MOD(ROW(),2)={paridade})']
+                self.assertEqual(estilo.fill.fill_type, "solid")
+                self.assertEqual(estilo.fill.start_color.rgb[-6:], fundo)
+                self.assertEqual(estilo.fill.end_color.rgb[-6:], fundo)
+                self.assertEqual(estilo.font.color.rgb[-6:], cor_txt)
+                self.assertTrue(estilo.font.bold)
 
     def test_formulas_aba_interacoes_participante(self):
         ws = self.wb["Interações por participante"]

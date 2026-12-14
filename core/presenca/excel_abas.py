@@ -3,7 +3,7 @@
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
-from openpyxl.formatting.rule import CellIsRule, FormulaRule
+from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Border, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -75,24 +75,30 @@ def _injetar_formulas_linha_certificacao(
 def _aplicar_formatacao_condicional_aptidao(
     planilha,
     col_apto_ch: Optional[str],
+    col_apto_pres: Optional[str],
     col_apto_ambos: Optional[str],
     estilos: Dict[str, Any],
 ) -> None:
-    """Adiciona regras de formatação condicional APTO / NÃO APTO na aba 'Certificação'."""
-    if not (col_apto_ch and col_apto_ambos and planilha.max_row >= 2):
+    """Adiciona regras de formatação condicional APTO / NÃO APTO com efeito zebrado na aba 'Certificação'."""
+    col_inicio = col_apto_ch or col_apto_pres or col_apto_ambos
+    col_fim = col_apto_ambos or col_apto_pres or col_apto_ch
+    if not (col_inicio and col_fim and planilha.max_row >= 2):
         return
-    faixa = f"{col_apto_ch}2:{col_apto_ambos}{planilha.max_row}"
-    for texto_alvo, chave_estilo in (('"APTO"', "apto"), ('"NÃO APTO"', "nao_apto")):
-        planilha.conditional_formatting.add(
-            faixa,
-            CellIsRule(
-                operator="equal",
-                formula=[texto_alvo],
-                stopIfTrue=True,
-                fill=estilos[f"{chave_estilo}_fill"],
-                font=estilos[f"{chave_estilo}_font"],
-            ),
-        )
+    faixa = f"{col_inicio}2:{col_fim}{planilha.max_row}"
+    for valor, fonte, fundo_par, fundo_impar in (
+        ("APTO", estilos["apto_font"], "DCF5E3", "F0FDF4"),
+        ("NÃO APTO", estilos["nao_apto_font"], "FFD6DC", "FFEBEE"),
+    ):
+        for paridade, fundo in enumerate((fundo_par, fundo_impar)):
+            planilha.conditional_formatting.add(
+                faixa,
+                FormulaRule(
+                    formula=[f'AND(TRIM({col_inicio}2)="{valor}",MOD(ROW(),2)={paridade})'],
+                    font=fonte,
+                    fill=PatternFill(fill_type="solid", fgColor=fundo, bgColor=fundo),
+                    stopIfTrue=True,
+                ),
+            )
 
 
 def formatar_aba_certificacao(planilha, estilos, workbook=None, mapa_cacheados=None):
@@ -137,7 +143,13 @@ def formatar_aba_certificacao(planilha, estilos, workbook=None, mapa_cacheados=N
             mapa_cacheados=mapa_cacheados,
         )
 
-    _aplicar_formatacao_condicional_aptidao(planilha, cols["apto_ch"], cols["apto_ambos"], estilos)
+    _aplicar_formatacao_condicional_aptidao(
+        planilha,
+        cols["apto_ch"],
+        cols["apto_pres"],
+        cols["apto_ambos"],
+        estilos,
+    )
 
 
 def formatar_aba_interacoes_participante(planilha, estilos, workbook=None, mapa_cacheados=None):

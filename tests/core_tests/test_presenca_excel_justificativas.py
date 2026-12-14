@@ -265,6 +265,51 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         self.assertEqual(ws.column_dimensions["C"].width, 13)
         self.assertEqual(ws.column_dimensions["A"].width, 17)
 
+    def test_formatar_aba_certificacao_efeito_zebrado(self):
+        """Testa efeito zebrado estático e condicional (APTO / NÃO APTO) sem borda branca na aba Certificação."""
+        import openpyxl
+        from core.presenca import criar_estilos, formatar_aba_certificacao, formatar_linhas
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Certificação"
+        ws.append(["Nome", "Presenças", "CH Total", "% da CH Total", "Apto por CH", "Apto por Presença", "Apto em Ambos"])
+        ws.append(["Alice Silva", 2, "08:00:00", 1.0, "APTO", "APTO", "APTO"])
+        ws.append(["Bruno Souza", 2, "08:00:00", 1.0, "APTO", "NÃO APTO", "NÃO APTO"])
+        ws.append(["Carlos Lima", 0, "00:00:00", 0.0, "NÃO APTO", "NÃO APTO", "NÃO APTO"])
+
+        estilos = criar_estilos()
+        self.assertNotIn("borda_branca", estilos)
+        formatar_linhas(ws, estilos)
+        formatar_aba_certificacao(ws, estilos, workbook=wb)
+
+        # Zebra nas colunas comuns
+        self.assertEqual(ws["A2"].fill.fgColor.rgb[-6:], "F2F2F2")
+        self.assertEqual(ws["A3"].fill.fgColor.rgb[-6:], "FFFFFF")
+        self.assertEqual(ws["A4"].fill.fgColor.rgb[-6:], "F2F2F2")
+
+        # Zebra nas colunas Apto (linhas pares x ímpares) e sem borda branca
+        self.assertEqual(ws["E2"].fill.fgColor.rgb[-6:], "DCF5E3")  # APTO par
+        self.assertEqual(ws["E3"].fill.fgColor.rgb[-6:], "F0FDF4")  # APTO ímpar
+        self.assertEqual(ws["F3"].fill.fgColor.rgb[-6:], "FFEBEE")  # NÃO APTO ímpar
+        self.assertEqual(ws["E4"].fill.fgColor.rgb[-6:], "FFD6DC")  # NÃO APTO par
+        for coord in ("E2", "F3", "G4"):
+            borda = ws[coord].border
+            for lado in (borda.left, borda.right, borda.top, borda.bottom):
+                self.assertIsNone(lado.style if lado is not None else None)
+
+        regras = ws.conditional_formatting["E2:G4"]
+        self.assertEqual(len(regras), 4)
+        por_formula = {regra.formula[0]: regra.dxf for regra in regras}
+        for valor, texto, par, impar in (
+            ("APTO", "168821", "DCF5E3", "F0FDF4"),
+            ("NÃO APTO", "C62828", "FFD6DC", "FFEBEE"),
+        ):
+            for paridade, fundo in enumerate((par, impar)):
+                estilo = por_formula[f'AND(TRIM(E2)="{valor}",MOD(ROW(),2)={paridade})']
+                self.assertEqual(estilo.font.color.rgb[-6:], texto)
+                self.assertEqual(estilo.fill.fgColor.rgb[-6:], fundo)
+
     def test_formulas_dinamicas_indicadores_e_custos(self):
         """Testa a injeção correta de fórmulas dinâmicas do Excel nas abas Indicadores e Custos."""
         import openpyxl

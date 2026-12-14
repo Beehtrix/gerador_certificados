@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from core.caminhos import (
@@ -38,16 +38,14 @@ def criar_estilos() -> Dict[str, Any]:
         "cabecalho_font": Font(color="FFFFFF", bold=True),
         "linha_par": PatternFill(fill_type="solid", fgColor="F2F2F2"),
         "linha_impar": PatternFill(fill_type="solid", fgColor="FFFFFF"),
-        "apto_fill": PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid"),
-        "apto_font": Font(color="006100", bold=True),
-        "nao_apto_fill": PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid"),
-        "nao_apto_font": Font(color="9C0006", bold=True),
-        "borda_branca": Border(
-            left=Side(style="thin", color="FFFFFF"),
-            right=Side(style="thin", color="FFFFFF"),
-            top=Side(style="thin", color="FFFFFF"),
-            bottom=Side(style="thin", color="FFFFFF"),
-        ),
+        "apto_fill": PatternFill(start_color="DCF5E3", end_color="DCF5E3", fill_type="solid"),
+        "apto_fill_par": PatternFill(start_color="DCF5E3", end_color="DCF5E3", fill_type="solid"),
+        "apto_fill_impar": PatternFill(start_color="F0FDF4", end_color="F0FDF4", fill_type="solid"),
+        "apto_font": Font(color="168821", bold=True),
+        "nao_apto_fill": PatternFill(start_color="FFD6DC", end_color="FFD6DC", fill_type="solid"),
+        "nao_apto_fill_par": PatternFill(start_color="FFD6DC", end_color="FFD6DC", fill_type="solid"),
+        "nao_apto_fill_impar": PatternFill(start_color="FFEBEE", end_color="FFEBEE", fill_type="solid"),
+        "nao_apto_font": Font(color="C62828", bold=True),
     }
 
 
@@ -150,18 +148,18 @@ def formatar_linhas(planilha, estilos):
                     break
 
     for num_linha, linha in enumerate(planilha.iter_rows(min_row=2), start=2):
-        cor_linha = estilos["linha_par"] if num_linha % 2 == 0 else estilos["linha_impar"]
+        eh_par = num_linha % 2 == 0
+        cor_linha = estilos["linha_par"] if eh_par else estilos["linha_impar"]
         for celula in linha:
             celula.fill = cor_linha
             if celula.column not in colunas_apto:
                 continue
 
-            celula.border = estilos["borda_branca"]
             if celula.value == "APTO":
-                celula.fill = estilos["apto_fill"]
+                celula.fill = estilos.get("apto_fill_par" if eh_par else "apto_fill_impar", estilos["apto_fill"])
                 celula.font = estilos["apto_font"]
             elif celula.value == "NÃO APTO":
-                celula.fill = estilos["nao_apto_fill"]
+                celula.fill = estilos.get("nao_apto_fill_par" if eh_par else "nao_apto_fill_impar", estilos["nao_apto_fill"])
                 celula.font = estilos["nao_apto_font"]
 
     for num_linha in range(2, planilha.max_row + 1):
