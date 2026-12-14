@@ -283,7 +283,7 @@ class TestPresencaRegrasAbas(TempDirTestCase):
         e1 = df_aba2.iloc[0]
         self.assertEqual(e1["ID"], 1)
         self.assertEqual(e1["Data"], "14/09/2026")
-        self.assertEqual(e1["CH Realizada"], "04:02:32")
+        self.assertAlmostEqual(e1["CH Realizada"], 14552 / 86400.0, places=6)
         self.assertEqual(e1["Tempo Médio"], "03:00:00")
         self.assertEqual(e1["Presentes"], "2 de 4")
         self.assertEqual(e1["Ligou a câmera"], "1 de 2")
@@ -298,7 +298,7 @@ class TestPresencaRegrasAbas(TempDirTestCase):
         self.assertEqual(mapa_ind["Convidados a participar"], 4)
         self.assertEqual(mapa_ind["Participantes totais"], 3)  # Alice, Bruno, Carlos
         self.assertEqual(mapa_ind["Participantes certificados"], 1)  # Alice
-        self.assertEqual(mapa_ind["Carga horária realizada"], "08:05:04")
+        self.assertAlmostEqual(mapa_ind["Carga horária realizada"], 29104 / 86400.0, places=6)
         self.assertEqual(mapa_ind["Tempo médio de participação"], "06:00:00")
         self.assertEqual(mapa_ind["Taxa de certificação"], 1 / 4)
         self.assertEqual(mapa_ind["Participações com Câmera"], 2 / 3)  # Alice e Carlos
@@ -346,7 +346,7 @@ class TestPresencaRegrasAbas(TempDirTestCase):
         self.assertEqual(mapa["Custo total"], 4000.0)
         self.assertEqual(mapa["Quantidade de encontros"], 2)
         self.assertEqual(mapa["Carga horária"], "10:00:00")
-        self.assertEqual(mapa["Carga horária realizada"], "04:00:00")
+        self.assertAlmostEqual(mapa["Carga horária realizada"], 14400 / 86400.0, places=6)
         self.assertEqual(mapa["Tempo médio de participação realizado"], "02:00:00")
         self.assertEqual(mapa["Custo por convidado"], 800.0)
         self.assertEqual(mapa["Custo por participante"], 1000.0)
@@ -380,6 +380,69 @@ class TestPresencaRegrasAbas(TempDirTestCase):
                     self.assertIsInstance(cel.value, (int, float))
                 else:
                     self.assertTrue(str(cel.value).startswith("=IF("))
+
+    def test_calcular_duracao_realizada_recorte_bilateral_unilateral_e_teto_previsto(self):
+        from datetime import datetime
+        from core.presenca import (
+            calcular_duracao_realizada_encontro_segundos,
+            calcular_duracoes_realizadas_encontros,
+        )
+
+        resumo = {
+            "datetime": datetime(2026, 9, 15, 8, 0, 0),
+            "datetime_fim": datetime(2026, 9, 15, 12, 0, 0),
+            "duracao_segundos": 14400,  # 4h sala aberta
+        }
+        # Recorte bilateral 09:00-11:00 -> 2h
+        self.assertEqual(
+            calcular_duracao_realizada_encontro_segundos(resumo, horario_inicio="09:00", horario_fim="11:00"),
+            7200,
+        )
+        # Recorte unilateral só início 09:00 -> 09:00-12:00 = 3h
+        self.assertEqual(
+            calcular_duracao_realizada_encontro_segundos(resumo, horario_inicio="09:00", horario_fim=None),
+            10800,
+        )
+        # Recorte unilateral só fim 11:00 -> 08:00-11:00 = 3h
+        self.assertEqual(
+            calcular_duracao_realizada_encontro_segundos(resumo, horario_inicio=None, horario_fim="11:00"),
+            10800,
+        )
+        # Fallback para limites da Seção 3 quando Seção 1 não tem timestamps
+        df_ativ = pd.DataFrame({
+            "Nome": ["Alice", "Bruno"],
+            "Horário de entrada": ["9/15/26, 8:00:00 AM", "9/15/26, 8:15:00 AM"],
+            "Horário de Saída": ["9/15/26, 11:30:00 AM", "9/15/26, 12:00:00 PM"],
+        })
+        self.assertEqual(
+            calcular_duracao_realizada_encontro_segundos(
+                {"duracao_segundos": 14400},
+                df_atividades=df_ativ,
+                horario_inicio="09:00",
+                horario_fim=None,
+            ),
+            10800,
+        )
+        # Sem timestamps, recorte bilateral limita pela largura da janela
+        self.assertEqual(
+            calcular_duracao_realizada_encontro_segundos(
+                {"duracao_segundos": 14400},
+                horario_inicio="09:00",
+                horario_fim="11:00",
+            ),
+            7200,
+        )
+        # Sem recorte configurado, não ultrapassa o tempo previsto
+        self.assertEqual(
+            calcular_duracao_realizada_encontro_segundos(resumo, duracao_prevista_seg=7200),
+            7200,
+        )
+        # Múltiplos encontros sem recorte respeitam teto da carga horária prevista
+        durs = calcular_duracoes_realizadas_encontros(
+            lista_resumos=[{"duracao_segundos": 16200}, {"duracao_segundos": 16200}],
+            carga_horaria_horas=8.0,
+        )
+        self.assertEqual(durs, [14400, 14400])
 
 
 if __name__ == "__main__":

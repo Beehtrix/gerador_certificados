@@ -42,7 +42,8 @@ from core.presenca.regras import (
     processar_encontro,
 )
 from core.presenca.teams_parser import (
-    _normalizar_horario,
+    _distribuir_teto_encontros_sem_recorte,
+    calcular_duracao_realizada_encontro_segundos,
     ler_atividades_reuniao,
     ler_resumo_reuniao,
     parse_datetime_atividade,
@@ -61,6 +62,7 @@ from core.presenca.tempo_texto import (
     normalizar_email,
     normalizar_texto,
     segundos_em_formato_digital,
+    segundos_em_formato_hh_mm_ss,
     segundos_em_tempo,
     tempo_em_segundos,
 )
@@ -87,13 +89,13 @@ def _resolver_janela_encontro(
 
 
 def _formatar_duracao_celula_matriz(val_dur: Any) -> str:
-    """Converte o valor bruto da célula de duração da aba 'Presenças' para 'H:MM:SS'."""
+    """Converte o valor bruto da célula de duração da aba 'Presenças' para 'HH:MM:SS'."""
     if isinstance(val_dur, (int, float)):
-        return segundos_em_formato_digital(int(round(float(val_dur) * 86400)))
+        return segundos_em_formato_hh_mm_ss(int(round(float(val_dur) * 86400)))
     if isinstance(val_dur, time):
         return val_dur.strftime("%H:%M:%S")
     if isinstance(val_dur, timedelta):
-        return segundos_em_formato_digital(int(val_dur.total_seconds()))
+        return segundos_em_formato_hh_mm_ss(int(round(val_dur.total_seconds())))
     return str(val_dur or "00:00:00")
 
 
@@ -303,6 +305,16 @@ def _processar_encontros_lote(
         dados_atividades = ler_atividades_reuniao(arq)
         resumo["usou_secao3"] = dados_atividades is not None
         resumo["recorte_aplicado"] = bool(recorte_enc_ativo and dados_atividades is not None)
+        resumo["recorte_duracao_ativo"] = recorte_enc_ativo
+        resumo["horario_inicio_recorte"] = h_ini_enc
+        resumo["horario_fim_recorte"] = h_fim_enc
+        resumo["duracao_recortada_segundos"] = calcular_duracao_realizada_encontro_segundos(
+            resumo=resumo,
+            df_atividades=dados_atividades,
+            df_resultado=resultado,
+            horario_inicio=h_ini_enc,
+            horario_fim=h_fim_enc,
+        )
         if not resumo.get("data") and dados_atividades is not None and not dados_atividades.empty:
             datas_s3 = [
                 dt.date() for dt in (parse_datetime_atividade(v) for v in dados_atividades["Horário de entrada"])
@@ -465,11 +477,34 @@ def gerar_relatorio(
     elif "Presenças" in relatorio.columns:
         relatorio = relatorio.sort_values(by="Presenças", ascending=False).reset_index(drop=True)
 
+    duracoes_iniciais = [int(r.get("duracao_recortada_segundos", 0) or 0) for r in lista_resumos]
+    sem_recorte_indices = [i for i, r in enumerate(lista_resumos) if not r.get("recorte_duracao_ativo")]
+    teto_total_seg = int(round(max(0.0, float(carga_horaria_horas or 0.0)) * 3600.0))
+    duracoes_efetivas = _distribuir_teto_encontros_sem_recorte(duracoes_iniciais, sem_recorte_indices, teto_total_seg)
+    for resumo, dur_ef in zip(lista_resumos, duracoes_efetivas):
+        resumo["duracao_realizada_segundos"] = dur_ef
+
     df_presencas = criar_aba_presencas(relatorio, quantidade_encontros)
     df_certificacao = organizar_colunas(relatorio, quantidade_encontros)
     df_interacoes_participante = criar_aba_interacoes_participante(relatorio, lista_interacoes, resultados)
-    df_interacoes_encontro = criar_aba_interacoes_encontro(len(convocados), lista_resumos, lista_interacoes, resultados, config=config)
-    df_indicadores = criar_aba_indicadores(len(convocados), relatorio, df_interacoes_participante, df_interacoes_encontro, lista_resumos, resultados)
+    df_interacoes_encontro = criar_aba_interacoes_encontro(
+        len(convocados),
+        lista_resumos,
+        lista_interacoes,
+        resultados,
+        config=config,
+        carga_horaria_horas=carga_horaria_horas,
+    )
+    df_indicadores = criar_aba_indicadores(
+        len(convocados),
+        relatorio,
+        df_interacoes_participante,
+        df_interacoes_encontro,
+        lista_resumos,
+        resultados,
+        config=config,
+        carga_horaria_horas=carga_horaria_horas,
+    )
     df_custos = criar_aba_custos(
         total_convidados=len(convocados),
         relatorio=relatorio,
@@ -639,20 +674,15 @@ def gerar_relatorio_palestra(
         convocados=convocados,
     )
 
-    duracao_realizada_seg = int(resumo.get("duracao_segundos", 0) or 0)
-    if duracao_realizada_seg == 0 and h_ini_enc is not None and h_fim_enc is not None:
-        try:
-            t_ini = _normalizar_horario(h_ini_enc)
-            t_fim = _normalizar_horario(h_fim_enc)
-            if t_ini and t_fim and t_fim > t_ini:
-                duracao_realizada_seg = (
-                    (t_fim.hour * 3600 + t_fim.minute * 60 + t_fim.second)
-                    - (t_ini.hour * 3600 + t_ini.minute * 60 + t_ini.second)
-                )
-        except Exception:
-            pass
-    if duracao_realizada_seg == 0 and not df_presenca_proc.empty and "Duração da Reunião" in df_presenca_proc.columns:
-        duracao_realizada_seg = max([tempo_em_segundos(t) for t in df_presenca_proc["Duração da Reunião"]], default=0)
+    duracao_prevista_seg = int(round(max(0.0, float(duracao_prevista_horas or 0.0)) * 3600.0))
+    duracao_realizada_seg = calcular_duracao_realizada_encontro_segundos(
+        resumo=resumo,
+        df_atividades=dados_atividades,
+        df_resultado=df_presenca_proc,
+        horario_inicio=h_ini_enc,
+        horario_fim=h_fim_enc,
+        duracao_prevista_seg=duracao_prevista_seg,
+    )
 
     _emitir_progresso(on_progress, 4, total_etapas, "Montando abas do relatório de desempenho...")
     df_indicadores = criar_aba_indicadores_palestra(

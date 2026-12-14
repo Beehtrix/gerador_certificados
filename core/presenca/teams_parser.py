@@ -582,3 +582,234 @@ def ler_resumo_reuniao(caminho: Path) -> Dict[str, Any]:
                 resumo["duracao_str"] = valor if valor else (segundos_em_tempo(segs) if segs > 0 else "")
 
     return resumo
+
+
+def _extrair_intervalo_reuniao(
+    resumo: Optional[Dict[str, Any]],
+    df_atividades: Optional[pd.DataFrame] = None,
+    duracao_bruta_seg: int = 0,
+) -> Tuple[Optional[datetime], Optional[datetime]]:
+    """Determina o intervalo [dt_inicio, dt_fim] da reunião via Seção 1 (Resumo) com fallback para Seção 3."""
+    res = resumo or {}
+    dt_ini = res.get("datetime") if isinstance(res.get("datetime"), datetime) else None
+    dt_fim = res.get("datetime_fim") if isinstance(res.get("datetime_fim"), datetime) else None
+
+    if dt_ini is not None and dt_fim is None and duracao_bruta_seg > 0:
+        dt_fim = dt_ini + timedelta(seconds=duracao_bruta_seg)
+    elif dt_fim is not None and dt_ini is None and duracao_bruta_seg > 0:
+        dt_ini = dt_fim - timedelta(seconds=duracao_bruta_seg)
+
+    if (dt_ini is None or dt_fim is None) and df_atividades is not None and not df_atividades.empty:
+        mapa = _identificar_colunas_atividades(df_atividades.columns)
+        col_ent, col_sai = mapa["entrada"], mapa["saida"]
+        if dt_ini is None and col_ent is not None:
+            entradas = [
+                dt for dt in (parse_datetime_atividade(v) for v in df_atividades[col_ent])
+                if dt is not None
+            ]
+            if entradas:
+                dt_ini = min(entradas)
+        if dt_fim is None and col_sai is not None:
+            saidas = [
+                dt for dt in (parse_datetime_atividade(v) for v in df_atividades[col_sai])
+                if dt is not None
+            ]
+            if saidas:
+                dt_fim = max(saidas)
+
+        if dt_ini is not None and dt_fim is None and duracao_bruta_seg > 0:
+            dt_fim = dt_ini + timedelta(seconds=duracao_bruta_seg)
+        elif dt_fim is not None and dt_ini is None and duracao_bruta_seg > 0:
+            dt_ini = dt_fim - timedelta(seconds=duracao_bruta_seg)
+
+    return dt_ini, dt_fim
+
+
+def calcular_duracao_realizada_encontro_segundos(
+    resumo: Optional[Dict[str, Any]],
+    df_atividades: Optional[pd.DataFrame] = None,
+    df_resultado: Optional[pd.DataFrame] = None,
+    horario_inicio: Optional[Any] = None,
+    horario_fim: Optional[Any] = None,
+    duracao_prevista_seg: int = 0,
+) -> int:
+    """
+    Calcula a duração realizada efetiva (em segundos) de um encontro/palestra.
+    - Com recorte configurado (bilateral ou unilateral), calcula a interseção entre
+      o intervalo da reunião (Seção 1 ou limites da Seção 3) e a janela [horario_inicio, horario_fim].
+      Sem timestamps disponíveis e com recorte bilateral, limita pela largura da janela.
+    - Sem recorte configurado, usa a duração bruta limitada por `duracao_prevista_seg` (se > 0).
+    """
+    res = resumo or {}
+    dur_bruta = int(res.get("duracao_segundos", 0) or 0)
+    if dur_bruta == 0:
+        dur_str_raw = res.get("duracao_str", "")
+        if dur_str_raw:
+            dur_bruta = tempo_em_segundos(dur_str_raw)
+    if (
+        dur_bruta == 0
+        and isinstance(res.get("datetime"), datetime)
+        and isinstance(res.get("datetime_fim"), datetime)
+        and res["datetime_fim"] > res["datetime"]
+    ):
+        dur_bruta = int((res["datetime_fim"] - res["datetime"]).total_seconds())
+    if dur_bruta == 0 and df_resultado is not None and not df_resultado.empty and "Duração da Reunião" in df_resultado.columns:
+        dur_bruta = max([tempo_em_segundos(t) for t in df_resultado["Duração da Reunião"]], default=0)
+
+    tm_ini = _normalizar_horario(horario_inicio)
+    tm_fim = _normalizar_horario(horario_fim)
+
+    if tm_ini is None and tm_fim is None:
+        if duracao_prevista_seg and duracao_prevista_seg > 0:
+            return max(0, min(dur_bruta, int(duracao_prevista_seg)))
+        return max(0, dur_bruta)
+
+    dt_ini, dt_fim = _extrair_intervalo_reuniao(res, df_atividades=df_atividades, duracao_bruta_seg=dur_bruta)
+    if dt_ini is not None and dt_fim is not None and dt_fim > dt_ini:
+        data_ref = resolver_data_encontro_consistente(res, df_atividades)
+        dur_rec = calcular_duracao_recortada_segundos(
+            dt_entrada=dt_ini,
+            dt_saida=dt_fim,
+            horario_inicio=tm_ini,
+            horario_fim=tm_fim,
+            data_referencia=data_ref,
+        )
+        if dur_bruta > 0:
+            dur_rec = min(dur_rec, dur_bruta)
+        return max(0, dur_rec)
+
+    if tm_ini is not None and tm_fim is not None:
+        if tm_fim <= tm_ini:
+            return 0
+        dt_base = date(2000, 1, 1)
+        janela_seg = int((datetime.combine(dt_base, tm_fim) - datetime.combine(dt_base, tm_ini)).total_seconds())
+        if dur_bruta > 0:
+            return max(0, min(dur_bruta, janela_seg))
+        return max(0, janela_seg)
+
+    if duracao_prevista_seg and duracao_prevista_seg > 0:
+        return max(0, min(dur_bruta, int(duracao_prevista_seg)))
+    return max(0, dur_bruta)
+
+
+def _distribuir_teto_encontros_sem_recorte(
+    duracoes: List[int],
+    sem_recorte_indices: List[int],
+    teto_total_seg: int,
+) -> List[int]:
+    """
+    Limita as durações dos encontros sem recorte para que a soma total não ultrapasse
+    `teto_total_seg`, aplicando teto uniforme (water-filling) aos encontros sem recorte.
+    """
+    resultado = list(duracoes)
+    if teto_total_seg <= 0 or not sem_recorte_indices:
+        return resultado
+
+    soma_com_recorte = sum(
+        duracoes[i] for i in range(len(duracoes)) if i not in sem_recorte_indices
+    )
+    orcamento = max(0, int(teto_total_seg) - soma_com_recorte)
+    soma_sem_recorte = sum(duracoes[i] for i in sem_recorte_indices)
+    if soma_sem_recorte <= orcamento:
+        return resultado
+
+    if orcamento == 0:
+        for i in sem_recorte_indices:
+            resultado[i] = 0
+        return resultado
+
+    ordenados = sorted(duracoes[i] for i in sem_recorte_indices)
+    n = len(ordenados)
+    acumulado = 0
+    teto_c = orcamento // n
+    restante_exact = 0
+    for k, val in enumerate(ordenados):
+        restantes = n - k
+        if acumulado + val * restantes >= orcamento:
+            sobra = orcamento - acumulado
+            teto_c = sobra // restantes
+            restante_exact = sobra % restantes
+            break
+        acumulado += val
+
+    aplicados = 0
+    for i in sem_recorte_indices:
+        if duracoes[i] > teto_c:
+            extra = 1 if aplicados < restante_exact else 0
+            resultado[i] = teto_c + extra
+            aplicados += 1
+
+    return resultado
+
+
+def calcular_duracoes_realizadas_encontros(
+    lista_resumos: List[Dict[str, Any]],
+    lista_resultados_encontros: Optional[List[pd.DataFrame]] = None,
+    config: Optional[Dict[str, Any]] = None,
+    carga_horaria_horas: Optional[float] = None,
+) -> List[int]:
+    """
+    Calcula a duração realizada efetiva (em segundos) para cada encontro da lista,
+    respeitando recortes configurados e limitando encontros sem recorte à carga horária prevista.
+    """
+    if not lista_resumos:
+        return []
+
+    cfg = config or {}
+    h_ini_cfg = cfg.get("TM_INICIO") if cfg.get("TM_INICIO") is not None else cfg.get("HORARIO_INICIO")
+    h_fim_cfg = cfg.get("TM_FIM") if cfg.get("TM_FIM") is not None else cfg.get("HORARIO_FIM")
+    if isinstance(h_ini_cfg, str) and not h_ini_cfg.strip():
+        h_ini_cfg = None
+    if isinstance(h_fim_cfg, str) and not h_fim_cfg.strip():
+        h_fim_cfg = None
+
+    encontros_cfg = cfg.get("ENCONTROS") or []
+
+    duracoes: List[int] = []
+    sem_recorte_indices: List[int] = []
+    for idx, resumo in enumerate(lista_resumos):
+        df_res = (
+            lista_resultados_encontros[idx]
+            if lista_resultados_encontros is not None and idx < len(lista_resultados_encontros)
+            else None
+        )
+        if resumo.get("duracao_realizada_segundos") is not None:
+            dur_ef = max(0, int(resumo["duracao_realizada_segundos"]))
+            duracoes.append(dur_ef)
+            if not resumo.get("recorte_duracao_ativo", resumo.get("recorte_aplicado")):
+                sem_recorte_indices.append(idx)
+            continue
+
+        h_ini = resumo.get("horario_inicio_recorte")
+        h_fim = resumo.get("horario_fim_recorte")
+        if h_ini is None and h_fim is None and idx < len(encontros_cfg):
+            enc_cfg = encontros_cfg[idx] or {}
+            h_ini = str(enc_cfg.get("horario_inicio", "")).strip() or None
+            h_fim = str(enc_cfg.get("horario_fim", "")).strip() or None
+        if h_ini is None and h_fim is None:
+            h_ini, h_fim = h_ini_cfg, h_fim_cfg
+
+        dur = calcular_duracao_realizada_encontro_segundos(
+            resumo=resumo,
+            df_resultado=df_res,
+            horario_inicio=h_ini,
+            horario_fim=h_fim,
+        )
+        duracoes.append(dur)
+        if _normalizar_horario(h_ini) is None and _normalizar_horario(h_fim) is None:
+            sem_recorte_indices.append(idx)
+
+    if any(r.get("duracao_realizada_segundos") is None for r in lista_resumos):
+        ch_raw = carga_horaria_horas if carga_horaria_horas is not None else cfg.get("CARGA_HORARIA")
+        try:
+            ch_num = float(str(ch_raw).replace(",", ".")) if ch_raw is not None and str(ch_raw).strip() else 0.0
+        except (ValueError, TypeError):
+            ch_num = 0.0
+        if ch_num > 0 and sem_recorte_indices:
+            duracoes = _distribuir_teto_encontros_sem_recorte(
+                duracoes,
+                sem_recorte_indices,
+                int(round(ch_num * 3600.0)),
+            )
+
+    return duracoes

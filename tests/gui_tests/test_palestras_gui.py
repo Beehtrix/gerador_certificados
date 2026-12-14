@@ -117,6 +117,7 @@ class TestPalestrasGui(GuiTestCase):
         self.assertEqual(painel.card_validos.lbl_valor.text(), "2")
         self.assertEqual(painel.card_insuf.lbl_valor.text(), "1")
         self.assertEqual(painel.card_comp.lbl_valor.text(), "Aberta")
+        self.assertIn("Dur. 02:00:00", painel.card_retencao.lbl_sub.text())
         self.assertEqual(painel.tabela_participantes.rowCount(), 3)
         self.assertEqual(painel.tabela_participantes.columnCount(), 10)
         self.assertTrue(painel.cmb_filtro_origem.isHidden())

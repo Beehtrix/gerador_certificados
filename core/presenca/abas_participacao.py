@@ -11,6 +11,7 @@ from core.presenca.regras import (
     localizar_coluna_servidor,
     localizar_coluna_uorg,
 )
+from core.presenca.teams_parser import calcular_duracoes_realizadas_encontros
 from core.presenca.tempo_texto import (
     normalizar_email,
     normalizar_texto,
@@ -213,6 +214,7 @@ def criar_aba_interacoes_encontro(
     lista_interacoes_encontros: List[pd.DataFrame],
     lista_resultados_encontros: List[pd.DataFrame],
     config: Optional[Dict[str, Any]] = None,
+    carga_horaria_horas: Optional[float] = None,
 ) -> pd.DataFrame:
     """
     Cria a Aba 2: 'Interações por encontro'.
@@ -229,23 +231,18 @@ def criar_aba_interacoes_encontro(
     """
     linhas = []
     data_inicio_cfg = config.get("DATA_INICIO", "") if config else ""
+    duracoes_efetivas = calcular_duracoes_realizadas_encontros(
+        lista_resumos=lista_resumos,
+        lista_resultados_encontros=lista_resultados_encontros,
+        config=config,
+        carga_horaria_horas=carga_horaria_horas,
+    )
 
-    for idx, (resumo, df_int, df_res) in enumerate(
-        zip(lista_resumos, lista_interacoes_encontros, lista_resultados_encontros),
+    for idx, (resumo, df_int, df_res, dur_seg) in enumerate(
+        zip(lista_resumos, lista_interacoes_encontros, lista_resultados_encontros, duracoes_efetivas),
         start=1
     ):
         data_enc = resumo.get("data") or data_inicio_cfg or ""
-
-        # Duração da reunião em formato digital 00:00:00
-        dur_seg = resumo.get("duracao_segundos", 0)
-        if dur_seg == 0:
-            dur_str_raw = resumo.get("duracao_str", "")
-            if dur_str_raw:
-                dur_seg = tempo_em_segundos(dur_str_raw)
-        if dur_seg == 0 and "Duração da Reunião" in df_res.columns:
-            dur_seg = max([tempo_em_segundos(t) for t in df_res["Duração da Reunião"]], default=0)
-
-        dur_str = segundos_em_formato_hh_mm_ss(dur_seg)
 
         # Tempo médio de participação em formato digital 00:00:00
         tempo_medio_seg = _calcular_tempo_medio_encontro_seg(resumo, df_res, config=config)
@@ -292,7 +289,7 @@ def criar_aba_interacoes_encontro(
         linhas.append({
             "ID": idx,
             "Data": data_enc,
-            "CH Realizada": dur_str,
+            "CH Realizada": dur_seg / 86400.0,
             "Tempo Médio": tempo_medio_str,
             "Presentes": txt_presentes,
             "Ligou a câmera": txt_camera,

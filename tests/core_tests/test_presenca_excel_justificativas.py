@@ -382,7 +382,7 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         self.assertEqual(mapa_ind["Convidados a participar"], "=MAX(0, COUNTA('Certificação'!A:A) - 1)")
         self.assertEqual(mapa_ind["Participantes totais"], '=COUNTIF(\'Certificação\'!B:B, ">=1")')
         self.assertEqual(mapa_ind["Participantes certificados"], '=COUNTIF(\'Certificação\'!C:C, "APTO")')
-        self.assertEqual(mapa_ind["Carga horária realizada"], "08:00:00")
+        self.assertEqual(mapa_ind["Carga horária realizada"], "=SUM('Interações por encontro'!C:C)")
         self.assertEqual(mapa_ind["Tempo médio de participação"], "06:00:00")
         self.assertEqual(mapa_ind["Taxa de certificação"], "=IF(B2>0, B4/B2, 0)")
         self.assertEqual(mapa_ind["Participações com Câmera"], '=IF(B3>0, COUNTIF(\'Interações por participante\'!C:C, ">=1")/B3, 0)')
@@ -400,7 +400,7 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         self.assertEqual(mapa_custos["Custo total"], 3000.0)
         self.assertEqual(mapa_custos["Quantidade de encontros"], "=MAX(0, COUNTA('Interações por encontro'!A:A) - 1)")
         self.assertEqual(mapa_custos["Carga horária"], "10:00:00")
-        self.assertEqual(mapa_custos["Carga horária realizada"], "08:00:00")
+        self.assertEqual(mapa_custos["Carga horária realizada"], "=Indicadores!B5")
         self.assertEqual(mapa_custos["Tempo médio de participação realizado"], "=Indicadores!B6")
         self.assertEqual(mapa_custos["Custo por convidado"], "=IF(B2>0, B5/B2, 0)")
         self.assertEqual(mapa_custos["Custo por participante"], "=IF(B3>0, B5/B3, 0)")
@@ -409,6 +409,15 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         self.assertEqual(mapa_custos["Custo por hora prevista"], "=IF(B7*24>0, B5/(B7*24), 0)")
         self.assertEqual(mapa_custos["Custo por hora realizada"], "=IF(B8*24>0, B5/(B8*24), IF(B7*24>0, B5/(B7*24), 0))")
         self.assertEqual(mapa_custos["Custo por hora de participação média"], "=IF(B9*24>0, B5/(B9*24), 0)")
+        wb.close()
+
+        from datetime import timedelta
+        wb_v = openpyxl.load_workbook(saida, data_only=True)
+        try:
+            self.assertEqual(wb_v["Indicadores"]["B5"].value, timedelta(hours=8))
+            self.assertEqual(wb_v["Custos"]["B8"].value, timedelta(hours=8))
+        finally:
+            wb_v.close()
 
     def test_horarios_individuais_justificativas_callbacks_e_matriz(self):
         from core.config import obter_configuracao

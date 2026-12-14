@@ -192,13 +192,15 @@ def formatar_aba_interacoes_participante(planilha, estilos, workbook=None, mapa_
 def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cacheados=None):
     """
     Aplica formatação específica e refinada para a aba 'Interações por encontro',
-    injetando fórmulas dinâmicas para 'Tempo Médio' e 'Presentes' (formato 'x de y').
+    convertendo 'CH Realizada' para tempo nativo [h]:mm:ss e injetando fórmulas
+    dinâmicas para 'Tempo Médio' e 'Presentes' (formato 'x de y').
     """
     if workbook is None:
         aplicar_borda_externa_tabela(planilha)
         return
 
     cabs = listar_cabecalhos(planilha)
+    col_ch = encontrar_coluna(cabs, exatos=("CH Realizada", "CH realizada"))
     col_tm = encontrar_coluna(cabs, exatos=("Tempo Médio", "Tempo médio"))
     col_presentes = encontrar_coluna(cabs, exatos=("Presentes",))
 
@@ -210,13 +212,19 @@ def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cach
         col_dur_letter = get_column_letter(2 * idx_encontro)
         col_comp_letter = get_column_letter(2 * idx_encontro + 1)
 
+        if col_ch:
+            cel_ch = planilha[f"{col_ch}{num_linha}"]
+            if isinstance(cel_ch.value, str) and ":" in cel_ch.value:
+                cel_ch.value = tempo_em_segundos(cel_ch.value) / 86400.0
+            cel_ch.number_format = "[h]:mm:ss"
+            cel_ch.alignment = alinhamento_central()
         if col_tm:
             atribuir_formula_com_cache(
                 planilha,
                 planilha[f"{col_tm}{num_linha}"],
                 f"=IFERROR(AVERAGEIF('Presenças'!{col_dur_letter}:{col_dur_letter}, \">0\"), 0)",
                 mapa_cacheados,
-                number_format="hh:mm:ss",
+                number_format="[h]:mm:ss",
                 centralizar=True,
             )
         if col_presentes:
@@ -300,8 +308,10 @@ def _estilizar_linhas_indicadores(planilha, estilos: Dict[str, Any]) -> None:
                     cel_res.value = num_pct / 100.0 if num_pct > 1.0 else num_pct
             cel_res.number_format = "0.0%"
             cel_res.font = Font(name="Calibri", size=11, bold=True, color="000000")
-        elif "Tempo médio" in ind_nome:
-            cel_res.number_format = "hh:mm:ss"
+        elif "Tempo médio" in ind_nome or "Carga horária" in ind_nome:
+            if "Carga horária" in ind_nome and not str(cel_res.value or "").startswith("=") and isinstance(cel_res.value, str) and ":" in cel_res.value:
+                cel_res.value = tempo_em_segundos(cel_res.value) / 86400.0
+            cel_res.number_format = "[h]:mm:ss"
             cel_res.font = Font(name="Calibri", size=11, bold=False, color="000000")
         else:
             cel_res.font = Font(name="Calibri", size=11, bold=False, color="000000")
@@ -328,6 +338,20 @@ def formatar_aba_indicadores(planilha, estilos, workbook=None, mapa_cacheados=No
             )
         if "Interações por participante" in workbook.sheetnames:
             _vincular_indicadores_interacoes(planilha, workbook["Interações por participante"], mapa_linhas, r_tot, mapa_cacheados)
+        if "Interações por encontro" in workbook.sheetnames and "Carga horária realizada" in mapa_linhas:
+            cabs_enc = listar_cabecalhos(workbook["Interações por encontro"])
+            col_ch_enc = encontrar_coluna(cabs_enc, exatos=("CH Realizada", "CH realizada"))
+            if col_ch_enc:
+                cel_ch_ind = planilha.cell(row=mapa_linhas["Carga horária realizada"], column=2)
+                if isinstance(cel_ch_ind.value, str) and ":" in cel_ch_ind.value:
+                    cel_ch_ind.value = tempo_em_segundos(cel_ch_ind.value) / 86400.0
+                atribuir_formula_com_cache(
+                    planilha,
+                    cel_ch_ind,
+                    f"=SUM('Interações por encontro'!{col_ch_enc}:{col_ch_enc})",
+                    mapa_cacheados,
+                    number_format="[h]:mm:ss",
+                )
 
     _estilizar_linhas_indicadores(planilha, estilos)
     aplicar_borda_externa_tabela(planilha)
@@ -347,20 +371,39 @@ def _vincular_formulas_custos(
             ("Convidados a participar", linhas_ref["conv"], mapa_ind.get("Convidados a participar", 2)),
             ("Participantes totais", linhas_ref["tot"], mapa_ind.get("Participantes totais", 3)),
             ("Participantes certificados", linhas_ref["cert"], mapa_ind.get("Participantes certificados", 4)),
+            ("Carga horária realizada", linhas_ref["ch_real"], mapa_ind.get("Carga horária realizada", 5)),
             ("Tempo médio de participação realizado", linhas_ref["tm_real"], mapa_ind.get("Tempo médio de participação", 6)),
         ]
         for rotulo, r_dest, r_orig in vinculos_ind:
             if rotulo in mapa_linhas:
-                atribuir_formula_com_cache(planilha, planilha.cell(row=r_dest, column=2), f"=Indicadores!B{r_orig}", mapa_cacheados)
-    elif "Certificação" in workbook.sheetnames and "Convidados a participar" in mapa_linhas:
-        cabs_cert = listar_cabecalhos(workbook["Certificação"])
-        col_nome = encontrar_coluna(cabs_cert, exatos=("nome", "participante", "servidor"), case_insensitive=True, default="A", primeiro=True) or "A"
-        atribuir_formula_com_cache(
-            planilha,
-            planilha.cell(row=linhas_ref["conv"], column=2),
-            f"=MAX(0, COUNTA('Certificação'!{col_nome}:{col_nome}) - 1)",
-            mapa_cacheados,
-        )
+                cel_dest = planilha.cell(row=r_dest, column=2)
+                if rotulo == "Carga horária realizada" and isinstance(cel_dest.value, str) and ":" in cel_dest.value:
+                    cel_dest.value = tempo_em_segundos(cel_dest.value) / 86400.0
+                atribuir_formula_com_cache(planilha, cel_dest, f"=Indicadores!B{r_orig}", mapa_cacheados)
+    else:
+        if "Certificação" in workbook.sheetnames and "Convidados a participar" in mapa_linhas:
+            cabs_cert = listar_cabecalhos(workbook["Certificação"])
+            col_nome = encontrar_coluna(cabs_cert, exatos=("nome", "participante", "servidor"), case_insensitive=True, default="A", primeiro=True) or "A"
+            atribuir_formula_com_cache(
+                planilha,
+                planilha.cell(row=linhas_ref["conv"], column=2),
+                f"=MAX(0, COUNTA('Certificação'!{col_nome}:{col_nome}) - 1)",
+                mapa_cacheados,
+            )
+        if "Interações por encontro" in workbook.sheetnames and "Carga horária realizada" in mapa_linhas:
+            cabs_enc = listar_cabecalhos(workbook["Interações por encontro"])
+            col_ch_enc = encontrar_coluna(cabs_enc, exatos=("CH Realizada", "CH realizada"))
+            if col_ch_enc:
+                cel_ch_custo = planilha.cell(row=linhas_ref["ch_real"], column=2)
+                if isinstance(cel_ch_custo.value, str) and ":" in cel_ch_custo.value:
+                    cel_ch_custo.value = tempo_em_segundos(cel_ch_custo.value) / 86400.0
+                atribuir_formula_com_cache(
+                    planilha,
+                    cel_ch_custo,
+                    f"=SUM('Interações por encontro'!{col_ch_enc}:{col_ch_enc})",
+                    mapa_cacheados,
+                    number_format="[h]:mm:ss",
+                )
 
     if "Interações por encontro" in workbook.sheetnames and "Quantidade de encontros" in mapa_linhas:
         cabs_enc = listar_cabecalhos(workbook["Interações por encontro"])
@@ -410,7 +453,9 @@ def _estilizar_linhas_custos(
             cel_val.number_format = '"R$" #,##0.00'
             cel_val.font = Font(name="Calibri", size=11, bold=(item_nome == "Custo total"), color="000000")
         elif "Carga horária" in item_nome or "Tempo médio" in item_nome:
-            cel_val.number_format = "hh:mm:ss"
+            if item_nome == "Carga horária realizada" and not str(cel_val.value or "").startswith("=") and isinstance(cel_val.value, str) and ":" in cel_val.value:
+                cel_val.value = tempo_em_segundos(cel_val.value) / 86400.0
+            cel_val.number_format = "[h]:mm:ss"
             cel_val.font = Font(name="Calibri", size=11, bold=False, color="000000")
         else:
             cel_val.font = Font(name="Calibri", size=11, bold=False, color="000000")
@@ -497,7 +542,7 @@ def _mesclar_cabecalhos_presencas(
 
 
 def _estilizar_linhas_presencas(planilha, num_encontros: int, estilos: Dict[str, Any]) -> None:
-    """Aplica zebra, formato hh:mm:ss e destaque condicional por comparecimento na aba 'Presenças'."""
+    """Aplica zebra, formato [h]:mm:ss e destaque condicional por comparecimento na aba 'Presenças'."""
     alinh_esq = alinhamento_esquerda()
     alinh_centro = alinhamento_central()
     fonte_normal = Font(name="Calibri", size=11, color="000000")
@@ -541,7 +586,7 @@ def _estilizar_linhas_presencas(planilha, num_encontros: int, estilos: Dict[str,
             if cel_dur.value is not None:
                 if isinstance(cel_dur.value, str) and ":" in cel_dur.value:
                     cel_dur.value = tempo_em_segundos(cel_dur.value) / 86400.0
-                cel_dur.number_format = "hh:mm:ss"
+                cel_dur.number_format = "[h]:mm:ss"
 
             cel_comp.font = fonte_normal
             cel_dur.font = fonte_normal
@@ -583,7 +628,7 @@ def formatar_aba_presencas(
     Aplica formatação específica e refinada para a aba 'Presenças':
     - Mescla os títulos 'Encontro n' e 'Comparecimento n' em um título único por encontro contendo ID e data.
     - Centraliza as colunas de duração e comparecimento e destaca ausências/justificativas.
-    - Converte durações em tempo nativo do Excel ('hh:mm:ss') e ajusta larguras.
+    - Converte durações em tempo nativo do Excel ('[h]:mm:ss') e ajusta larguras.
     """
     if datas_encontros is None:
         datas_encontros = _extrair_datas_encontros_workbook(workbook)
@@ -601,7 +646,7 @@ def formatar_aba_presencas(
 def formatar_aba_participantes_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
     """
     Formata a aba 'Participantes' do relatório de Palestra:
-    - Converte 'Tempo na Palestra' para tempo nativo hh:mm:ss
+    - Converte 'Tempo na Palestra' para tempo nativo [h]:mm:ss
     - Injeta fórmula dinâmica com cache XML em '% da Duração'
     - Aplica destaque visual condicional por Status ('Presente', 'Tempo insuficiente', 'Ausente')
     """
@@ -623,7 +668,7 @@ def formatar_aba_participantes_palestra(planilha, estilos, workbook=None, mapa_c
             cel_t = planilha[f"{col_tempo}{num_linha}"]
             if isinstance(cel_t.value, str) and ":" in cel_t.value:
                 cel_t.value = tempo_em_segundos(cel_t.value) / 86400.0
-            cel_t.number_format = "hh:mm:ss"
+            cel_t.number_format = "[h]:mm:ss"
 
         if col_pct and col_tempo and workbook is not None and "Informações da Palestra" in workbook.sheetnames:
             formula_pct = f"=IF('Informações da Palestra'!$B${r_dur_info}>0, ({col_tempo}{num_linha}*24)/'Informações da Palestra'!$B${r_dur_info}, 0)"
@@ -745,7 +790,7 @@ def formatar_aba_indicadores_palestra(planilha, estilos, workbook=None, mapa_cac
             cel_res.number_format = "0.0%"
             cel_res.font = Font(name="Calibri", size=11, bold=True, color="000000")
         elif any(termo in ind_nome for termo in ("Duração", "Tempo médio")):
-            cel_res.number_format = "hh:mm:ss"
+            cel_res.number_format = "[h]:mm:ss"
             cel_res.font = Font(name="Calibri", size=11, bold=False, color="000000")
         else:
             cel_res.number_format = "0"
@@ -866,7 +911,7 @@ def formatar_aba_custos_palestra(planilha, estilos, workbook=None, mapa_cacheado
             cel_val.number_format = '"R$" #,##0.00'
             cel_val.font = Font(name="Calibri", size=11, bold=(item_nome == "Custo total"), color="000000")
         elif any(termo in item_nome for termo in ("Duração", "Tempo médio")):
-            cel_val.number_format = "hh:mm:ss"
+            cel_val.number_format = "[h]:mm:ss"
             cel_val.font = Font(name="Calibri", size=11, bold=False, color="000000")
         else:
             cel_val.number_format = "0"

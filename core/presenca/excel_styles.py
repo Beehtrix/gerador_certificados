@@ -103,7 +103,7 @@ def alinhar_colunas(planilha):
                 elif nome_col == "% do Total":
                     celula.number_format = "0.0%"
                 elif nome_col in ("Tempo", "Tempo na Palestra"):
-                    celula.number_format = "hh:mm:ss"
+                    celula.number_format = "[h]:mm:ss"
             elif nome_col == "% da CH Total":
                 celula.alignment = Alignment(horizontal="center", vertical="center")
                 celula.number_format = "0.00%"

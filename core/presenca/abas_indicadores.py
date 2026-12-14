@@ -8,6 +8,7 @@ import pandas as pd
 from core.certificados import formatar_carga_horaria
 from core.emails import renderizar_assunto_email
 from core.presenca.abas_participacao import _calcular_tempo_medio_encontro_seg
+from core.presenca.teams_parser import calcular_duracoes_realizadas_encontros
 from core.presenca.tempo_texto import segundos_em_formato_hh_mm_ss, tempo_em_segundos
 
 
@@ -18,6 +19,8 @@ def criar_aba_indicadores(
     df_interacoes_encontro: pd.DataFrame,
     lista_resumos: List[Dict[str, Any]],
     lista_resultados_encontros: List[pd.DataFrame],
+    config: Optional[Dict[str, Any]] = None,
+    carga_horaria_horas: Optional[float] = None,
 ) -> pd.DataFrame:
     """
     Cria a Aba 3: 'Indicadores'.
@@ -55,19 +58,20 @@ def criar_aba_indicadores(
     else:
         participantes_certificados = 0
 
-    # 4. Carga horária realizada (soma duração de reunião de todos os encontros no formato 00:00:00)
-    total_segundos_encontros = 0
-    total_segundos_tempo_medio = 0
-    for idx, (resumo, df_res) in enumerate(zip(lista_resumos, lista_resultados_encontros)):
-        seg = resumo.get("duracao_segundos", 0)
-        if seg == 0 and "Duração da Reunião" in df_res.columns:
-            seg = max([tempo_em_segundos(t) for t in df_res["Duração da Reunião"]], default=0)
-        total_segundos_encontros += seg
+    # 4. Carga horária realizada (soma duração efetiva de todos os encontros em tempo serial do Excel)
+    duracoes_efetivas = calcular_duracoes_realizadas_encontros(
+        lista_resumos=lista_resumos,
+        lista_resultados_encontros=lista_resultados_encontros,
+        config=config,
+        carga_horaria_horas=carga_horaria_horas,
+    )
+    total_segundos_encontros = sum(duracoes_efetivas)
+    total_segundos_tempo_medio = sum(
+        _calcular_tempo_medio_encontro_seg(resumo, df_res, config=config)
+        for resumo, df_res in zip(lista_resumos, lista_resultados_encontros)
+    )
 
-        seg_tm = _calcular_tempo_medio_encontro_seg(resumo, df_res)
-        total_segundos_tempo_medio += seg_tm
-
-    carga_realizada_str = segundos_em_formato_hh_mm_ss(total_segundos_encontros)
+    carga_realizada_serial = total_segundos_encontros / 86400.0
     tempo_medio_realizado_str = segundos_em_formato_hh_mm_ss(total_segundos_tempo_medio)
 
     # 5. Taxa de certificação (certificados / convidados)
@@ -113,7 +117,7 @@ def criar_aba_indicadores(
         {"Indicador": "Convidados a participar", "Resultado": convidados_val},
         {"Indicador": "Participantes totais", "Resultado": participantes_totais},
         {"Indicador": "Participantes certificados", "Resultado": participantes_certificados},
-        {"Indicador": "Carga horária realizada", "Resultado": carga_realizada_str},
+        {"Indicador": "Carga horária realizada", "Resultado": carga_realizada_serial},
         {"Indicador": "Tempo médio de participação", "Resultado": tempo_medio_realizado_str},
         {"Indicador": "Taxa de certificação", "Resultado": taxa_certificacao},
         {"Indicador": "Participações com Câmera", "Resultado": participacoes_camera},
@@ -201,19 +205,20 @@ def criar_aba_custos(
         ch_segundos = 0
     carga_horaria_str = segundos_em_formato_hh_mm_ss(ch_segundos)
 
-    # Carga horária realizada (soma duração real dos encontros no formato HH:MM:SS)
-    total_segundos_encontros = 0
-    total_segundos_tempo_medio = 0
-    for resumo, df_res in zip(lista_resumos, lista_resultados_encontros):
-        seg = resumo.get("duracao_segundos", 0)
-        if seg == 0 and "Duração da Reunião" in df_res.columns:
-            seg = max([tempo_em_segundos(t) for t in df_res["Duração da Reunião"]], default=0)
-        total_segundos_encontros += seg
+    # Carga horária realizada (soma duração efetiva dos encontros em tempo serial do Excel)
+    duracoes_efetivas = calcular_duracoes_realizadas_encontros(
+        lista_resumos=lista_resumos,
+        lista_resultados_encontros=lista_resultados_encontros,
+        config=config,
+        carga_horaria_horas=carga_horaria_horas,
+    )
+    total_segundos_encontros = sum(duracoes_efetivas)
+    total_segundos_tempo_medio = sum(
+        _calcular_tempo_medio_encontro_seg(resumo, df_res, config=config)
+        for resumo, df_res in zip(lista_resumos, lista_resultados_encontros)
+    )
 
-        seg_tm = _calcular_tempo_medio_encontro_seg(resumo, df_res, config=config)
-        total_segundos_tempo_medio += seg_tm
-
-    carga_realizada_str = segundos_em_formato_hh_mm_ss(total_segundos_encontros)
+    carga_realizada_serial = total_segundos_encontros / 86400.0
     tempo_medio_realizado_str = segundos_em_formato_hh_mm_ss(total_segundos_tempo_medio)
 
     # Métricas derivadas de custo
@@ -252,7 +257,7 @@ def criar_aba_custos(
         {"Item": "Custo total", "Valor": custo_total},
         {"Item": "Quantidade de encontros", "Valor": qtd_encontros},
         {"Item": "Carga horária", "Valor": carga_horaria_str},
-        {"Item": "Carga horária realizada", "Valor": carga_realizada_str},
+        {"Item": "Carga horária realizada", "Valor": carga_realizada_serial},
         {"Item": "Tempo médio de participação realizado", "Valor": tempo_medio_realizado_str},
         {"Item": "Custo por convidado", "Valor": custo_por_convidado},
         {"Item": "Custo por participante", "Valor": custo_por_participante},

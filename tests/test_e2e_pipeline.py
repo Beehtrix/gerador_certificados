@@ -268,7 +268,7 @@ class TestE2EPipeline(unittest.TestCase):
         enc1 = df_int_enc_excel.iloc[0]
         self.assertEqual(enc1["ID"], 1)
         self.assertEqual(enc1["Data"], "14/09/2026")
-        self.assertEqual(enc1["CH Realizada"], "04:00:00")
+        self.assertEqual(enc1["CH Realizada"], pd.Timedelta(hours=4))
         self.assertEqual(enc1["Tempo Médio"], "03:00:00")
         self.assertEqual(enc1["Presentes"], "2 de 3")
         self.assertEqual(enc1["Ligou a câmera"], "1 de 2")
@@ -279,7 +279,7 @@ class TestE2EPipeline(unittest.TestCase):
         enc2 = df_int_enc_excel.iloc[1]
         self.assertEqual(enc2["ID"], 2)
         self.assertEqual(enc2["Data"], "15/09/2026")
-        self.assertEqual(enc2["CH Realizada"], "04:00:00")
+        self.assertEqual(enc2["CH Realizada"], pd.Timedelta(hours=4))
         self.assertEqual(enc2["Tempo Médio"], "03:00:00")
         self.assertEqual(enc2["Presentes"], "2 de 3")
         self.assertEqual(enc2["Ligou a câmera"], "2 de 2")
@@ -291,7 +291,7 @@ class TestE2EPipeline(unittest.TestCase):
         df_ind_excel = pd.read_excel(saida_excel, sheet_name="Indicadores")
         self.assertEqual(list(df_ind_excel.columns), ["Indicador", "Resultado"])
         mapa_ind = dict(zip(df_ind_excel["Indicador"], df_ind_excel["Resultado"]))
-        self.assertEqual(mapa_ind["Carga horária realizada"], "08:00:00")
+        self.assertEqual(mapa_ind["Carga horária realizada"], pd.Timedelta(hours=8))
         self.assertEqual(mapa_ind["Tempo médio de participação"], "06:00:00")
 
         # Valida células e fórmulas dinâmicas da Aba Indicadores no openpyxl
@@ -300,7 +300,7 @@ class TestE2EPipeline(unittest.TestCase):
         self.assertEqual(mapa_ind_wb["Convidados a participar"], "=MAX(0, COUNTA('Certificação'!A:A) - 1)")
         self.assertTrue(str(mapa_ind_wb["Participantes totais"]).startswith("=COUNTIF("))
         self.assertTrue(str(mapa_ind_wb["Participantes certificados"]).startswith("=COUNTIF("))
-        self.assertEqual(mapa_ind_wb["Carga horária realizada"], "08:00:00")
+        self.assertEqual(mapa_ind_wb["Carga horária realizada"], "=SUM('Interações por encontro'!C:C)")
         self.assertTrue(str(mapa_ind_wb["Tempo médio de participação"]).startswith("=IFERROR(AVERAGEIF("))
         self.assertEqual(mapa_ind_wb["Taxa de certificação"], "=IF(B2>0, B4/B2, 0)")
         self.assertTrue(str(mapa_ind_wb["Participações com Câmera"]).startswith("=IF(B3>0, COUNTIF("))
@@ -319,7 +319,7 @@ class TestE2EPipeline(unittest.TestCase):
         mapa_custos = dict(zip(df_custos_excel["Item"], df_custos_excel["Valor"]))
         self.assertEqual(mapa_custos["Custo total"], 3000.0)
         self.assertEqual(mapa_custos["Carga horária"], "10:00:00")
-        self.assertEqual(mapa_custos["Carga horária realizada"], "08:00:00")
+        self.assertEqual(mapa_custos["Carga horária realizada"], pd.Timedelta(hours=8))
         self.assertEqual(mapa_custos["Tempo médio de participação realizado"], "06:00:00")
 
         # Valida células e fórmulas dinâmicas da Aba Custos no openpyxl
@@ -331,7 +331,7 @@ class TestE2EPipeline(unittest.TestCase):
         self.assertEqual(mapa_custos_wb["Custo total"], 3000.0)
         self.assertEqual(mapa_custos_wb["Quantidade de encontros"], "=MAX(0, COUNTA('Interações por encontro'!A:A) - 1)")
         self.assertTrue(str(mapa_custos_wb["Carga horária"]).startswith("='Informações do Curso'!$B$"))
-        self.assertEqual(mapa_custos_wb["Carga horária realizada"], "08:00:00")
+        self.assertEqual(mapa_custos_wb["Carga horária realizada"], "=Indicadores!B5")
         self.assertEqual(mapa_custos_wb["Tempo médio de participação realizado"], "=Indicadores!B6")
         self.assertEqual(mapa_custos_wb["Custo por convidado"], "=IF(B2>0, B5/B2, 0)")
         self.assertEqual(mapa_custos_wb["Custo por participante"], "=IF(B3>0, B5/B3, 0)")
@@ -444,9 +444,9 @@ class TestE2EPipeline(unittest.TestCase):
         # No dia 1, Carlos Pereira estava AUSENTE ("00:00:00") e no dia 2 estava PRESENTE ("04:00:00")
         df_pres = pd.read_excel(saida_excel, sheet_name="Presenças")
         carlos = df_pres[df_pres["Nome"] == "CARLOS PEREIRA"].iloc[0]
-        self.assertIn(str(carlos["Encontro 1 — 14/09/2026"]), ("00:00:00", "0:00:00"))
+        self.assertEqual(carlos["Encontro 1 — 14/09/2026"], pd.Timedelta(0))
         self.assertEqual(carlos["Unnamed: 2"], "Ausente")
-        self.assertIn(str(carlos["Encontro 2 — 15/09/2026"]), ("4:00:00", "04:00:00"))
+        self.assertEqual(carlos["Encontro 2 — 15/09/2026"], pd.Timedelta(hours=4))
         self.assertEqual(carlos["Unnamed: 4"], "Presente")
 
         # 2. Valida Aba 'Interações por encontro': Linhas ordenadas por data cronológica
@@ -570,14 +570,16 @@ class TestE2EPipeline(unittest.TestCase):
             self.assertEqual(carlos["Presenças"], 0)
             self.assertEqual(carlos["Apto em Ambos"], "NÃO APTO")
 
-            # Tempo Médio recalculado: média de (4h + 2h) = 3h -> 03:00:00 (não 04:30:00 da Seção 1)
+            # Tempo Médio e CH Realizada refletindo o recorte 08:00-12:00 (4h, não 5h da Seção 1)
             df_enc = pd.read_excel(saida_excel, sheet_name="Interações por encontro")
             self.assertEqual(df_enc.iloc[0]["Data"], "02/08/2026")
+            self.assertEqual(df_enc.iloc[0]["CH Realizada"], pd.Timedelta(hours=4))
             self.assertEqual(df_enc.iloc[0]["Tempo Médio"], "03:00:00")
             self.assertEqual(df_enc.iloc[0]["Presentes"], "2 de 3")
 
             df_ind = pd.read_excel(saida_excel, sheet_name="Indicadores")
             mapa_ind = dict(zip(df_ind["Indicador"], df_ind["Resultado"]))
+            self.assertEqual(mapa_ind["Carga horária realizada"], pd.Timedelta(hours=4))
             self.assertEqual(mapa_ind["Tempo médio de participação"], "03:00:00")
 
             df_info = pd.read_excel(saida_excel, sheet_name="Informações do Curso")
@@ -601,7 +603,9 @@ class TestE2EPipeline(unittest.TestCase):
 
             df_custos = pd.read_excel(saida_excel, sheet_name="Custos")
             mapa_custos = dict(zip(df_custos["Item"], df_custos["Valor"]))
+            self.assertEqual(mapa_custos["Carga horária realizada"], pd.Timedelta(hours=4))
             self.assertEqual(mapa_custos["Tempo médio de participação realizado"], "03:00:00")
+            self.assertAlmostEqual(float(mapa_custos["Custo por hora realizada"]), 250.0, places=2)
         finally:
             shutil.rmtree(raiz_sec3, ignore_errors=True)
 

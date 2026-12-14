@@ -4,6 +4,7 @@ em todas as abas da planilha do relatório de presenças (modelo híbrido Python
 """
 
 import unittest
+from datetime import timedelta
 from pathlib import Path
 import tempfile
 import pandas as pd
@@ -199,9 +200,12 @@ class TestFormulasCompletas(unittest.TestCase):
     def test_formulas_aba_interacoes_encontro(self):
         ws = self.wb["Interações por encontro"]
 
-        # Encontro 1 (linha 2): Tempo Médio e Presentes
+        # Encontro 1 (linha 2): CH Realizada numérica [h]:mm:ss, Tempo Médio e Presentes
+        self.assertEqual(ws["C2"].value, timedelta(hours=4))
+        self.assertEqual(ws["C2"].number_format, "[h]:mm:ss")
+
         self.assertEqual(ws["D2"].value, '=IFERROR(AVERAGEIF(\'Presenças\'!B:B, ">0"), 0)')
-        self.assertEqual(ws["D2"].number_format, "hh:mm:ss")
+        self.assertEqual(ws["D2"].number_format, "[h]:mm:ss")
 
         formula_pres = str(ws["E2"].value)
         self.assertTrue(formula_pres.startswith("=COUNTIFS('Presenças'!C:C, \"<>Ausente\""))
@@ -217,21 +221,124 @@ class TestFormulasCompletas(unittest.TestCase):
     def test_formulas_indicadores_e_custos(self):
         ws_ind = self.wb["Indicadores"]
         mapa_ind = {str(ws_ind.cell(row=r, column=1).value): ws_ind.cell(row=r, column=2).value for r in range(2, ws_ind.max_row + 1)}
+        fmt_ind = {str(ws_ind.cell(row=r, column=1).value): ws_ind.cell(row=r, column=2).number_format for r in range(2, ws_ind.max_row + 1)}
 
         # Tempo médio de participação com fórmula AVERAGEIF em Certificação
         self.assertEqual(mapa_ind["Tempo médio de participação"], '=IFERROR(AVERAGEIF(\'Certificação\'!E:E, ">0"), 0)')
-        # Carga horária realizada sem fórmula
-        self.assertEqual(mapa_ind["Carga horária realizada"], "08:00:00")
+        self.assertEqual(fmt_ind["Tempo médio de participação"], "[h]:mm:ss")
+        # Carga horária realizada vinculada dinamicamente à soma de CH Realizada em Interações por encontro
+        self.assertEqual(mapa_ind["Carga horária realizada"], "=SUM('Interações por encontro'!C:C)")
+        self.assertEqual(fmt_ind["Carga horária realizada"], "[h]:mm:ss")
 
         ws_custos = self.wb["Custos"]
         mapa_custos = {str(ws_custos.cell(row=r, column=1).value): ws_custos.cell(row=r, column=2).value for r in range(2, ws_custos.max_row + 1)}
+        fmt_custos = {str(ws_custos.cell(row=r, column=1).value): ws_custos.cell(row=r, column=2).number_format for r in range(2, ws_custos.max_row + 1)}
 
         # Carga horária vinculada a Informações do Curso
         self.assertEqual(mapa_custos["Carga horária"], "='Informações do Curso'!$B$3/24")
+        self.assertEqual(fmt_custos["Carga horária"], "[h]:mm:ss")
         # Tempo médio de participação realizado vinculado a Indicadores
         self.assertEqual(mapa_custos["Tempo médio de participação realizado"], "=Indicadores!B6")
-        # Carga horária realizada sem fórmula
-        self.assertEqual(mapa_custos["Carga horária realizada"], "08:00:00")
+        self.assertEqual(fmt_custos["Tempo médio de participação realizado"], "[h]:mm:ss")
+        # Carga horária realizada vinculada a Indicadores (que soma Interações por encontro)
+        self.assertEqual(mapa_custos["Carga horária realizada"], "=Indicadores!B5")
+        self.assertEqual(fmt_custos["Carga horária realizada"], "[h]:mm:ss")
+
+        # Cache XML coerente em data_only=True
+        wb_cache = openpyxl.load_workbook(self.saida_excel, data_only=True)
+        try:
+            self.assertEqual(wb_cache["Indicadores"]["B5"].value, timedelta(hours=8))
+            self.assertEqual(wb_cache["Custos"]["B8"].value, timedelta(hours=8))
+            self.assertAlmostEqual(float(wb_cache["Custos"]["B14"].value), 200.0, places=2)
+            self.assertAlmostEqual(float(wb_cache["Custos"]["B15"].value), 250.0, places=2)
+        finally:
+            wb_cache.close()
+
+    def test_duracoes_acima_de_24h_formato_e_custo_hora_realizada(self):
+        """Valida formato [h]:mm:ss, cache XML e custo/hora para cursos >= 24h (ex.: 30h)."""
+        saida_30h = self.temp_dir / "Relatorio_30h.xlsx"
+        cfg_30h = {
+            "NOME_DO_CURSO": "Curso 30h",
+            "CARGA_HORARIA": 30,
+            "CUSTO_TOTAL_EM_REAIS": 3000.0,
+            "PERCENTUAL_MINIMO_CARGA": 0.75,
+            "PERCENTUAL_MINIMO_ENCONTROS": 0.75,
+            "TEMPO_MINIMO_PRESENCA_MINUTOS": 30,
+        }
+        rel_30h = pd.DataFrame({
+            "Nome": ["Ana Silva"],
+            "UORG": ["DIR"],
+            "Email": ["ana@teste.gov.br"],
+            "Encontro 1": ["08:00:00"],
+            "Comparecimento 1": ["Presente"],
+            "Encontro 2": ["08:00:00"],
+            "Comparecimento 2": ["Presente"],
+            "Encontro 3": ["08:00:00"],
+            "Comparecimento 3": ["Presente"],
+            "Encontro 4": ["06:00:00"],
+            "Comparecimento 4": ["Presente"],
+            "Presenças": [4],
+            "CH Total": ["30:00:00"],
+            "% da CH Total": [1.0],
+            "Apto por CH": ["APTO"],
+            "Apto por Presença": ["APTO"],
+            "Apto em Ambos": ["APTO"],
+        })
+        df_pres = criar_aba_presencas(rel_30h, quantidade_encontros=4)
+        df_cert = organizar_colunas(rel_30h, quantidade_encontros=4)
+        lista_int = [
+            pd.DataFrame({"Nome": ["Ana Silva"], "camera_ligou": [1], "microfone_ligou": [1], "maos_qtd": [0], "reacoes_qtd": [0]})
+            for _ in range(4)
+        ]
+        lista_res = [
+            pd.DataFrame({"Nome": ["Ana Silva"], "Compareceu": ["Presente"], "Duração da Reunião": [dur]})
+            for dur in ("08:00:00", "08:00:00", "08:00:00", "06:00:00")
+        ]
+        lista_resumos = [
+            {"data": f"0{i}/09/2026", "duracao_segundos": seg, "tempo_medio_segundos": seg}
+            for i, seg in enumerate((28800, 28800, 28800, 21600), start=1)
+        ]
+        df_part = criar_aba_interacoes_participante(rel_30h, lista_int, lista_res)
+        df_enc = criar_aba_interacoes_encontro(1, lista_resumos, lista_int, lista_res, config=cfg_30h, carga_horaria_horas=30.0)
+        df_ind = criar_aba_indicadores(1, rel_30h, df_part, df_enc, lista_resumos, lista_res, config=cfg_30h, carga_horaria_horas=30.0)
+        df_custos = criar_aba_custos(1, rel_30h, 4, 30.0, lista_resumos, lista_res, config=cfg_30h)
+        df_info = criar_aba_informacoes_curso(cfg_30h)
+
+        exportar_excel(
+            relatorio=df_cert,
+            caminho_saida=saida_30h,
+            df_presencas=df_pres,
+            df_informacoes=df_info,
+            df_interacoes_participante=df_part,
+            df_interacoes_encontro=df_enc,
+            df_indicadores=df_ind,
+            df_custos=df_custos,
+        )
+
+        wb_f = openpyxl.load_workbook(saida_30h, data_only=False)
+        wb_v = openpyxl.load_workbook(saida_30h, data_only=True)
+        try:
+            self.assertEqual(wb_f["Presenças"]["B2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Certificação"]["E2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Interações por encontro"]["C2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Interações por encontro"]["D2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Indicadores"]["B5"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Indicadores"]["B6"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Custos"]["B7"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Custos"]["B8"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Custos"]["B9"].number_format, "[h]:mm:ss")
+
+            self.assertEqual(wb_f["Indicadores"]["B5"].value, "=SUM('Interações por encontro'!C:C)")
+            self.assertEqual(wb_f["Custos"]["B8"].value, "=Indicadores!B5")
+
+            # Sem truncamento módulo 24h (30h == 1 dia + 6h)
+            self.assertEqual(wb_v["Indicadores"]["B5"].value, timedelta(hours=30))
+            self.assertEqual(wb_v["Custos"]["B8"].value, timedelta(hours=30))
+            self.assertAlmostEqual(float(wb_v["Custos"]["B14"].value), 100.0, places=2)
+            self.assertAlmostEqual(float(wb_v["Custos"]["B15"].value), 100.0, places=2)
+        finally:
+            wb_f.close()
+            wb_v.close()
 
     def test_bordas_externas_todas_as_abas(self):
         """Valida contorno externo fino cinza (#D9D9D9) em todas as abas e ausência de grade interna nas tabelas listadas."""

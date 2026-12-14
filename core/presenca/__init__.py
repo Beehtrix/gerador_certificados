@@ -37,6 +37,8 @@ from core.presenca.teams_parser import (
     ler_atividades_reuniao,
     resolver_data_encontro_consistente,
     calcular_duracao_recortada_segundos,
+    calcular_duracao_realizada_encontro_segundos,
+    calcular_duracoes_realizadas_encontros,
     processar_atividades_reuniao,
     ler_resumo_reuniao,
 )
@@ -142,7 +144,9 @@ __all__ = [
     "alinhar_colunas",
     "aplicar_justificativas",
     "calcular_carga_participada",
+    "calcular_duracao_realizada_encontro_segundos",
     "calcular_duracao_recortada_segundos",
+    "calcular_duracoes_realizadas_encontros",
     "calcular_encontros_minimos",
     "calcular_presenca_por_uorg",
     "calcular_total_presencas",

@@ -17,6 +17,7 @@ from core.config import (
     TIPO_EVENTO_PALESTRA,
     ConfigValidationError,
     CursoConfig,
+    EncontroConfig,
     carregar_curso_json,
     salvar_curso_json,
     validar_curso_config,
@@ -486,6 +487,135 @@ class TestPalestrasCore(TempDirTestCase):
         self.assertEqual(dados["indicadores"]["Entradas abaixo do tempo mínimo"], 1)
         self.assertEqual(len(dados["participantes"]), 3)
         self.assertTrue(all(p["uorg"] == UORG_EXTERNO for p in dados["participantes"]))
+
+    def test_palestra_duracao_realizada_recorte_bilateral_unilateral_e_sem_recorte(self):
+        staging = self.temp_dir / "staging_recorte"
+        staging.mkdir()
+
+        # Sala ficou aberta por 4h (08:00 - 12:00)
+        csv_p = staging / "palestra_4h.csv"
+        csv_p.write_text(
+            "1. Resumo\n"
+            "Hora de início\t9/15/26, 8:00:00 AM\n"
+            "Hora de término\t9/15/26, 12:00:00 PM\n"
+            "Duração da reunião\t4h 0m 0s\n"
+            "Tempo médio de participação\t3h 0m 0s\n"
+            "2. Participantes\n"
+            "Nome\tPrimeira entrada\tÚltima saída\tDuração da Reunião\tEmail\n"
+            "Alice Silva\t9/15/26, 8:00:00 AM\t9/15/26, 12:00:00 PM\t4h 0m 0s\talice@anm.gov.br\n"
+            "3. Atividades em Reunião\n"
+            "Nome\tHorário de entrada\tHorário de saída\tDuração\tEmail\n"
+            "Alice Silva\t9/15/26, 8:00:00 AM\t9/15/26, 12:00:00 PM\t4h 0m 0s\talice@anm.gov.br\n",
+            encoding="utf-16",
+        )
+
+        # 1. Recorte bilateral 09:00-11:00 -> 02:00:00 e Custo/hora = 1000 / 2 = 500
+        cfg_bi = validar_curso_config(
+            CursoConfig(
+                id_curso="p_2026_bi",
+                nome_do_curso="Palestra Bilateral",
+                tipo_evento=TIPO_EVENTO_PALESTRA,
+                carga_horaria=2.0,
+                custo_total_em_reais=1000.0,
+                data_inicio="15/09/2026",
+                tempo_minimo_presenca_minutos=30,
+                encontros=[EncontroConfig(arquivo="palestra_4h.csv", horario_inicio="09:00", horario_fim="11:00")],
+            )
+        )
+        res_bi = gerar_relatorio_palestra(
+            arquivo_presenca=csv_p,
+            caminho_saida_excel=self.temp_dir / "pal_bi.xlsx",
+            duracao_prevista_horas=2.0,
+            tempo_comparecimento_minutos=30,
+            config=cfg_bi,
+        )
+        dados_bi = carregar_relatorio_palestra(res_bi["caminho_saida"])
+        self.assertEqual(dados_bi["indicadores"]["Duração realizada"], "02:00:00")
+        wb_bi = openpyxl.load_workbook(res_bi["caminho_saida"], data_only=True)
+        try:
+            cust_bi = {wb_bi["Custos"].cell(r, 1).value: wb_bi["Custos"].cell(r, 2).value for r in range(2, wb_bi["Custos"].max_row + 1)}
+            self.assertAlmostEqual(float(cust_bi["Custo por hora realizada"]), 500.0, places=2)
+        finally:
+            wb_bi.close()
+
+        # 2. Recorte unilateral só início 09:00 -> 09:00-12:00 = 03:00:00
+        cfg_ini = validar_curso_config(
+            CursoConfig(
+                id_curso="p_2026_ini",
+                nome_do_curso="Palestra Só Início",
+                tipo_evento=TIPO_EVENTO_PALESTRA,
+                carga_horaria=4.0,
+                custo_total_em_reais=900.0,
+                data_inicio="15/09/2026",
+                tempo_minimo_presenca_minutos=30,
+                encontros=[EncontroConfig(arquivo="palestra_4h.csv", horario_inicio="09:00", horario_fim="")],
+            )
+        )
+        res_ini = gerar_relatorio_palestra(
+            arquivo_presenca=csv_p,
+            caminho_saida_excel=self.temp_dir / "pal_ini.xlsx",
+            duracao_prevista_horas=4.0,
+            tempo_comparecimento_minutos=30,
+            config=cfg_ini,
+        )
+        dados_ini = carregar_relatorio_palestra(res_ini["caminho_saida"])
+        self.assertEqual(dados_ini["indicadores"]["Duração realizada"], "03:00:00")
+        wb_ini = openpyxl.load_workbook(res_ini["caminho_saida"], data_only=True)
+        try:
+            cust_ini = {wb_ini["Custos"].cell(r, 1).value: wb_ini["Custos"].cell(r, 2).value for r in range(2, wb_ini["Custos"].max_row + 1)}
+            self.assertAlmostEqual(float(cust_ini["Custo por hora realizada"]), 300.0, places=2)
+        finally:
+            wb_ini.close()
+
+        # 3. Recorte unilateral só fim 11:00 (via HORARIO_FIM global) -> 08:00-11:00 = 03:00:00
+        cfg_fim = validar_curso_config(
+            CursoConfig(
+                id_curso="p_2026_fim",
+                nome_do_curso="Palestra Só Fim",
+                tipo_evento=TIPO_EVENTO_PALESTRA,
+                carga_horaria=4.0,
+                data_inicio="15/09/2026",
+                tempo_minimo_presenca_minutos=30,
+            )
+        )
+        cfg_fim["HORARIO_FIM"] = "11:00"
+        res_fim = gerar_relatorio_palestra(
+            arquivo_presenca=csv_p,
+            caminho_saida_excel=self.temp_dir / "pal_fim.xlsx",
+            duracao_prevista_horas=4.0,
+            tempo_comparecimento_minutos=30,
+            config=cfg_fim,
+        )
+        dados_fim = carregar_relatorio_palestra(res_fim["caminho_saida"])
+        self.assertEqual(dados_fim["indicadores"]["Duração realizada"], "03:00:00")
+
+        # 4. Sem recorte configurado -> limitado ao tempo previsto (2h)
+        cfg_sem = validar_curso_config(
+            CursoConfig(
+                id_curso="p_2026_sem",
+                nome_do_curso="Palestra Sem Recorte",
+                tipo_evento=TIPO_EVENTO_PALESTRA,
+                carga_horaria=2.0,
+                custo_total_em_reais=1000.0,
+                data_inicio="15/09/2026",
+                tempo_minimo_presenca_minutos=30,
+            )
+        )
+        res_sem = gerar_relatorio_palestra(
+            arquivo_presenca=csv_p,
+            caminho_saida_excel=self.temp_dir / "pal_sem.xlsx",
+            duracao_prevista_horas=2.0,
+            tempo_comparecimento_minutos=30,
+            config=cfg_sem,
+        )
+        dados_sem = carregar_relatorio_palestra(res_sem["caminho_saida"])
+        self.assertEqual(dados_sem["indicadores"]["Duração realizada"], "02:00:00")
+        wb_sem = openpyxl.load_workbook(res_sem["caminho_saida"], data_only=False)
+        try:
+            self.assertEqual(wb_sem["Participantes"]["D2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_sem["Indicadores"]["B5"].number_format, "[h]:mm:ss")
+        finally:
+            wb_sem.close()
 
 
 if __name__ == "__main__":
