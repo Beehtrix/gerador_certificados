@@ -28,7 +28,7 @@ from core.presenca.excel_abas import (
     formatar_aba_presencas,
     formatar_aba_uorg_palestra,
 )
-from core.presenca.excel_helpers import borda_fina_cinza
+from core.presenca.excel_helpers import aplicar_borda_externa_tabela, borda_fina_cinza
 
 
 def criar_estilos() -> Dict[str, Any]:
@@ -229,6 +229,8 @@ def formatar_aba_informacoes(planilha, estilos):
         cel_obs.font = Font(name="Calibri", size=10, italic=False, color="333333")
         cel_obs.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
+    aplicar_borda_externa_tabela(planilha)
+
 
 def ajustar_largura_colunas(planilha):
     """Ajusta automaticamente a largura de cada coluna."""
@@ -380,6 +382,9 @@ def formatar_workbook(
             workbook=workbook,
             mapa_cacheados=mapa_valores_cacheados,
         )
+
+    for sheet in workbook.worksheets:
+        aplicar_borda_externa_tabela(sheet)
 
 
 def injetar_valores_cacheados_xml(
@@ -563,6 +568,9 @@ def formatar_workbook_palestra(
             workbook=workbook,
             mapa_cacheados=mapa_valores_cacheados,
         )
+
+    for sheet in workbook.worksheets:
+        aplicar_borda_externa_tabela(sheet)
 
 
 def exportar_excel_palestra(

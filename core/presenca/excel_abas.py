@@ -10,6 +10,7 @@ from openpyxl.utils import get_column_letter
 from core.presenca.excel_helpers import (
     alinhamento_central,
     alinhamento_esquerda,
+    aplicar_borda_externa_tabela,
     aplicar_estilo_linha_chave_valor,
     atribuir_formula_com_cache,
     borda_fina_cinza,
@@ -107,6 +108,7 @@ def formatar_aba_certificacao(planilha, estilos, workbook=None, mapa_cacheados=N
     injetando fórmulas dinâmicas e regras de formatação condicional para as colunas de Aptidão.
     """
     if workbook is None:
+        aplicar_borda_externa_tabela(planilha)
         return
 
     cabs = listar_cabecalhos(planilha)
@@ -150,6 +152,7 @@ def formatar_aba_certificacao(planilha, estilos, workbook=None, mapa_cacheados=N
         cols["apto_ambos"],
         estilos,
     )
+    aplicar_borda_externa_tabela(planilha)
 
 
 def formatar_aba_interacoes_participante(planilha, estilos, workbook=None, mapa_cacheados=None):
@@ -158,6 +161,7 @@ def formatar_aba_interacoes_participante(planilha, estilos, workbook=None, mapa_
     injetando fórmulas dinâmicas para 'Qtd Presenças', '% Câmera' e '% Microfone'.
     """
     if workbook is None:
+        aplicar_borda_externa_tabela(planilha)
         return
 
     cabs = listar_cabecalhos(planilha)
@@ -182,6 +186,8 @@ def formatar_aba_interacoes_participante(planilha, estilos, workbook=None, mapa_
             if col_dest and cond:
                 atribuir_formula_com_cache(planilha, planilha[f"{col_dest}{num_linha}"], formula, mapa_cacheados, number_format=fmt, centralizar=True)
 
+    aplicar_borda_externa_tabela(planilha)
+
 
 def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cacheados=None):
     """
@@ -189,6 +195,7 @@ def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cach
     injetando fórmulas dinâmicas para 'Tempo Médio' e 'Presentes' (formato 'x de y').
     """
     if workbook is None:
+        aplicar_borda_externa_tabela(planilha)
         return
 
     cabs = listar_cabecalhos(planilha)
@@ -221,6 +228,8 @@ def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cach
                 mapa_cacheados,
                 centralizar=True,
             )
+
+    aplicar_borda_externa_tabela(planilha)
 
 
 def _vincular_indicadores_certificacao(
@@ -321,6 +330,7 @@ def formatar_aba_indicadores(planilha, estilos, workbook=None, mapa_cacheados=No
             _vincular_indicadores_interacoes(planilha, workbook["Interações por participante"], mapa_linhas, r_tot, mapa_cacheados)
 
     _estilizar_linhas_indicadores(planilha, estilos)
+    aplicar_borda_externa_tabela(planilha)
 
 
 def _vincular_formulas_custos(
@@ -437,6 +447,7 @@ def formatar_aba_custos(planilha, estilos, workbook=None, mapa_cacheados=None):
         "Custo por hora de participação média": f"=IF(B{r_tm_real}*24>0, B{r_custo}/(B{r_tm_real}*24), 0)",
     }
     _estilizar_linhas_custos(planilha, estilos, formulas_custos, mapa_cacheados)
+    aplicar_borda_externa_tabela(planilha)
 
 
 def _extrair_datas_encontros_workbook(workbook) -> Optional[List[str]]:
@@ -584,6 +595,7 @@ def formatar_aba_presencas(
     _mesclar_cabecalhos_presencas(planilha, num_encontros, datas_encontros, estilos)
     _estilizar_linhas_presencas(planilha, num_encontros, estilos)
     _ajustar_larguras_presencas(planilha, num_encontros)
+    aplicar_borda_externa_tabela(planilha)
 
 
 def formatar_aba_participantes_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
@@ -656,6 +668,8 @@ def formatar_aba_participantes_palestra(planilha, estilos, workbook=None, mapa_c
                     stopIfTrue=True,
                 ),
             )
+
+    aplicar_borda_externa_tabela(planilha)
 
 
 def formatar_aba_indicadores_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
@@ -737,6 +751,8 @@ def formatar_aba_indicadores_palestra(planilha, estilos, workbook=None, mapa_cac
             cel_res.number_format = "0"
             cel_res.font = Font(name="Calibri", size=11, bold=False, color="000000")
 
+    aplicar_borda_externa_tabela(planilha)
+
 
 def formatar_aba_uorg_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
     """Formata a aba 'Participação por UORG' da Palestra com fórmulas dinâmicas."""
@@ -787,6 +803,8 @@ def formatar_aba_uorg_palestra(planilha, estilos, workbook=None, mapa_cacheados=
                     number_format="0.0%",
                     centralizar=True,
                 )
+
+    aplicar_borda_externa_tabela(planilha)
 
 
 def formatar_aba_custos_palestra(planilha, estilos, workbook=None, mapa_cacheados=None):
@@ -853,3 +871,5 @@ def formatar_aba_custos_palestra(planilha, estilos, workbook=None, mapa_cacheado
         else:
             cel_val.number_format = "0"
             cel_val.font = Font(name="Calibri", size=11, bold=False, color="000000")
+
+    aplicar_borda_externa_tabela(planilha)

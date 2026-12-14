@@ -148,10 +148,16 @@ class TestFormulasCompletas(unittest.TestCase):
         self.assertEqual(ws["G2"].fill.fgColor.rgb[-6:], "DCF5E3")
         self.assertEqual(ws["G3"].fill.fgColor.rgb[-6:], "FFEBEE")
         self.assertEqual(ws["G4"].fill.fgColor.rgb[-6:], "FFD6DC")
-        for coord in ("G2", "H2", "I2", "G3", "G4"):
+        for coord in ("G2", "H2", "G3"):
             borda = ws[coord].border
             for lado in (borda.left, borda.right, borda.top, borda.bottom):
                 self.assertIsNone(lado.style if lado is not None else None)
+        self.assertEqual(ws["I2"].border.right.style, "thin")
+        self.assertEqual(ws["I2"].border.right.color.rgb[-6:], "D9D9D9")
+        self.assertIsNone(ws["I2"].border.left.style)
+        self.assertEqual(ws["G4"].border.bottom.style, "thin")
+        self.assertEqual(ws["G4"].border.bottom.color.rgb[-6:], "D9D9D9")
+        self.assertIsNone(ws["G4"].border.top.style)
 
         # Verifica se foram registradas regras de formatação condicional zebradas cobrindo G2:I4
         cf_regras = list(ws.conditional_formatting)
@@ -226,6 +232,52 @@ class TestFormulasCompletas(unittest.TestCase):
         self.assertEqual(mapa_custos["Tempo médio de participação realizado"], "=Indicadores!B6")
         # Carga horária realizada sem fórmula
         self.assertEqual(mapa_custos["Carga horária realizada"], "08:00:00")
+
+    def test_bordas_externas_todas_as_abas(self):
+        """Valida contorno externo fino cinza (#D9D9D9) em todas as abas e ausência de grade interna nas tabelas listadas."""
+        abas_sem_grade = {
+            "Certificação",
+            "Presenças",
+            "Interações por participante",
+            "Interações por encontro",
+        }
+        abas_com_grade = {"Indicadores", "Custos", "Informações do Curso"}
+        self.assertEqual(set(self.wb.sheetnames), abas_sem_grade | abas_com_grade)
+
+        for nome in self.wb.sheetnames:
+            ws = self.wb[nome]
+            max_r, max_c = ws.max_row, ws.max_column
+            for r in range(1, max_r + 1):
+                for c in range(1, max_c + 1):
+                    b = ws.cell(row=r, column=c).border
+                    if r == 1:
+                        self.assertEqual(b.top.style, "thin", f"{nome} ({r},{c}) top")
+                        self.assertEqual(b.top.color.rgb[-6:], "D9D9D9")
+                    if r == max_r:
+                        self.assertEqual(b.bottom.style, "thin", f"{nome} ({r},{c}) bottom")
+                        self.assertEqual(b.bottom.color.rgb[-6:], "D9D9D9")
+                    if c == 1:
+                        self.assertEqual(b.left.style, "thin", f"{nome} ({r},{c}) left")
+                        self.assertEqual(b.left.color.rgb[-6:], "D9D9D9")
+                    if c == max_c:
+                        self.assertEqual(b.right.style, "thin", f"{nome} ({r},{c}) right")
+                        self.assertEqual(b.right.color.rgb[-6:], "D9D9D9")
+
+                    if nome in abas_sem_grade:
+                        eh_mesclada_topo_dir = nome == "Presenças" and r == 1 and c == max_c - 1
+                        if r > 1:
+                            self.assertIsNone(b.top.style if b.top else None, f"{nome} ({r},{c}) inner top")
+                        if r < max_r:
+                            self.assertIsNone(b.bottom.style if b.bottom else None, f"{nome} ({r},{c}) inner bottom")
+                        if c > 1:
+                            self.assertIsNone(b.left.style if b.left else None, f"{nome} ({r},{c}) inner left")
+                        if c < max_c and not eh_mesclada_topo_dir:
+                            self.assertIsNone(b.right.style if b.right else None, f"{nome} ({r},{c}) inner right")
+                    elif r >= 2:
+                        for lado_nome in ("top", "bottom", "left", "right"):
+                            lado = getattr(b, lado_nome)
+                            self.assertEqual(lado.style, "thin", f"{nome} ({r},{c}) {lado_nome}")
+                            self.assertEqual(lado.color.rgb[-6:], "D9D9D9")
 
     def test_leitura_hibrida_sem_excel(self):
         # Valida que o pipeline carrega o arquivo recém-gerado sem abrir no Excel

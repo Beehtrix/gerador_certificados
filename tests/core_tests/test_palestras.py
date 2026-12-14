@@ -260,10 +260,42 @@ class TestPalestrasCore(TempDirTestCase):
         ws_uorg_f = wb_f["Participação por UORG"]
         for r in range(1, ws_uorg_f.max_row + 1):
             self.assertIsNone(ws_uorg_f.row_dimensions[r].height)
-            for c in range(1, ws_uorg_f.max_column + 1):
-                b = ws_uorg_f.cell(row=r, column=c).border
-                for lado in (b.left, b.right, b.top, b.bottom):
-                    self.assertIsNone(lado.style if lado is not None else None)
+
+        abas_sem_grade = {"Participantes", "Participação por UORG"}
+        abas_com_grade = {"Indicadores", "Custos", "Informações da Palestra"}
+        for nome_aba in wb_f.sheetnames:
+            ws_aba = wb_f[nome_aba]
+            max_r, max_c = ws_aba.max_row, ws_aba.max_column
+            for r in range(1, max_r + 1):
+                for c in range(1, max_c + 1):
+                    b = ws_aba.cell(row=r, column=c).border
+                    if r == 1:
+                        self.assertEqual(b.top.style, "thin", f"{nome_aba} ({r},{c}) top")
+                        self.assertEqual(b.top.color.rgb[-6:], "D9D9D9")
+                    if r == max_r:
+                        self.assertEqual(b.bottom.style, "thin", f"{nome_aba} ({r},{c}) bottom")
+                        self.assertEqual(b.bottom.color.rgb[-6:], "D9D9D9")
+                    if c == 1:
+                        self.assertEqual(b.left.style, "thin", f"{nome_aba} ({r},{c}) left")
+                        self.assertEqual(b.left.color.rgb[-6:], "D9D9D9")
+                    if c == max_c:
+                        self.assertEqual(b.right.style, "thin", f"{nome_aba} ({r},{c}) right")
+                        self.assertEqual(b.right.color.rgb[-6:], "D9D9D9")
+
+                    if nome_aba in abas_sem_grade:
+                        if r > 1:
+                            self.assertIsNone(b.top.style if b.top else None)
+                        if r < max_r:
+                            self.assertIsNone(b.bottom.style if b.bottom else None)
+                        if c > 1:
+                            self.assertIsNone(b.left.style if b.left else None)
+                        if c < max_c:
+                            self.assertIsNone(b.right.style if b.right else None)
+                    elif nome_aba in abas_com_grade and r >= 2:
+                        for lado_nome in ("top", "bottom", "left", "right"):
+                            lado = getattr(b, lado_nome)
+                            self.assertEqual(lado.style, "thin")
+                            self.assertEqual(lado.color.rgb[-6:], "D9D9D9")
 
         ws_info_f = wb_f["Informações da Palestra"]
         itens_info = {ws_info_f.cell(r, 1).value for r in range(2, ws_info_f.max_row + 1)}

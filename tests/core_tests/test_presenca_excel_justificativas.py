@@ -293,10 +293,17 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         self.assertEqual(ws["E3"].fill.fgColor.rgb[-6:], "F0FDF4")  # APTO ímpar
         self.assertEqual(ws["F3"].fill.fgColor.rgb[-6:], "FFEBEE")  # NÃO APTO ímpar
         self.assertEqual(ws["E4"].fill.fgColor.rgb[-6:], "FFD6DC")  # NÃO APTO par
-        for coord in ("E2", "F3", "G4"):
+        for coord in ("E2", "F3"):
             borda = ws[coord].border
             for lado in (borda.left, borda.right, borda.top, borda.bottom):
                 self.assertIsNone(lado.style if lado is not None else None)
+        borda_canto = ws["G4"].border
+        self.assertIsNone(borda_canto.left.style if borda_canto.left is not None else None)
+        self.assertIsNone(borda_canto.top.style if borda_canto.top is not None else None)
+        self.assertEqual(borda_canto.right.style, "thin")
+        self.assertEqual(borda_canto.right.color.rgb[-6:], "D9D9D9")
+        self.assertEqual(borda_canto.bottom.style, "thin")
+        self.assertEqual(borda_canto.bottom.color.rgb[-6:], "D9D9D9")
 
         regras = ws.conditional_formatting["E2:G4"]
         self.assertEqual(len(regras), 4)
@@ -571,6 +578,52 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         )
         self.assertEqual(res_menor.at[0, "Comparecimento 1"], "Justificado")
         self.assertEqual(res_menor.at[0, "Encontro 1"], "1:00:00")
+
+    def test_aplicar_borda_externa_tabela_casos_limite(self):
+        """Valida contorno externo em tabelas 1x1, 1 linha, 1 coluna e preservação de bordas internas."""
+        import openpyxl
+        from core.presenca.excel_helpers import aplicar_borda_externa_tabela, borda_fina_cinza
+
+        # 1. Tabela 1x1 (célula única recebe os 4 lados)
+        wb1 = openpyxl.Workbook()
+        ws1 = wb1.active
+        ws1.append(["Única"])
+        aplicar_borda_externa_tabela(ws1)
+        b1 = ws1["A1"].border
+        for lado in (b1.left, b1.right, b1.top, b1.bottom):
+            self.assertEqual(lado.style, "thin")
+            self.assertEqual(lado.color.rgb[-6:], "D9D9D9")
+
+        # 2. Tabela com 1 linha e 3 colunas (sem grade vertical interna)
+        wb2 = openpyxl.Workbook()
+        ws2 = wb2.active
+        ws2.append(["Col A", "Col B", "Col C"])
+        aplicar_borda_externa_tabela(ws2)
+        self.assertEqual(ws2["A1"].border.left.style, "thin")
+        self.assertIsNone(ws2["A1"].border.right.style)
+        self.assertEqual(ws2["B1"].border.top.style, "thin")
+        self.assertEqual(ws2["B1"].border.bottom.style, "thin")
+        self.assertIsNone(ws2["B1"].border.left.style)
+        self.assertIsNone(ws2["B1"].border.right.style)
+        self.assertEqual(ws2["C1"].border.right.style, "thin")
+
+        # 3. Tabela preservando borda interna existente em célula de borda
+        wb3 = openpyxl.Workbook()
+        ws3 = wb3.active
+        ws3.append(["Item", "Valor"])
+        ws3.append(["Chave", 10])
+        ws3["A2"].border = borda_fina_cinza()
+        ws3["B2"].border = borda_fina_cinza()
+        aplicar_borda_externa_tabela(ws3)
+        for coord in ("A2", "B2"):
+            b = ws3[coord].border
+            for lado in (b.left, b.right, b.top, b.bottom):
+                self.assertEqual(lado.style, "thin")
+                self.assertEqual(lado.color.rgb[-6:], "D9D9D9")
+        self.assertEqual(ws3["A1"].border.top.style, "thin")
+        self.assertEqual(ws3["A1"].border.left.style, "thin")
+        self.assertEqual(ws3["B1"].border.top.style, "thin")
+        self.assertEqual(ws3["B1"].border.right.style, "thin")
 
 
 if __name__ == "__main__":

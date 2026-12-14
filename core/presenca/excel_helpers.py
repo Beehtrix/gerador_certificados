@@ -6,10 +6,45 @@ from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 
 
+_COR_BORDA_CINZA = "D9D9D9"
+
+
+def _lado_borda_fina_cinza() -> Side:
+    """Retorna um lado de borda fina cinza (#D9D9D9)."""
+    return Side(style="thin", color=_COR_BORDA_CINZA)
+
+
 def borda_fina_cinza() -> Border:
     """Retorna borda fina cinza (#D9D9D9) nos quatro lados."""
-    lado = Side(style="thin", color="D9D9D9")
+    lado = _lado_borda_fina_cinza()
     return Border(left=lado, right=lado, top=lado, bottom=lado)
+
+
+def aplicar_borda_externa_tabela(planilha) -> None:
+    """Aplica borda fina cinza (#D9D9D9) nos quatro limites externos da tabela preservando bordas internas."""
+    max_row = planilha.max_row
+    max_col = planilha.max_column
+    if max_row < 1 or max_col < 1:
+        return
+
+    lado = _lado_borda_fina_cinza()
+    for num_linha in range(1, max_row + 1):
+        eh_topo = num_linha == 1
+        eh_base = num_linha == max_row
+        for num_col in range(1, max_col + 1):
+            eh_esq = num_col == 1
+            eh_dir = num_col == max_col
+            if not (eh_topo or eh_base or eh_esq or eh_dir):
+                continue
+
+            celula = planilha.cell(row=num_linha, column=num_col)
+            borda_atual = celula.border
+            celula.border = Border(
+                left=lado if eh_esq else (borda_atual.left if borda_atual else None),
+                right=lado if eh_dir else (borda_atual.right if borda_atual else None),
+                top=lado if eh_topo else (borda_atual.top if borda_atual else None),
+                bottom=lado if eh_base else (borda_atual.bottom if borda_atual else None),
+            )
 
 
 def alinhamento_central() -> Alignment:
