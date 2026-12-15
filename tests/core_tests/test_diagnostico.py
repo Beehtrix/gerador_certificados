@@ -17,6 +17,36 @@ from core.cursos_repo import definir_modelo_global, definir_servidores_global
 
 class TestDiagnostico(TempDirTestCase):
 
+    def test_abertura_nao_inicia_powerpoint_e_teste_manual_nao_encerra_sessao(self):
+        from unittest.mock import patch
+        import core.diagnostico as diag
+
+        with (
+            patch.object(diag, "_progid_registrado", return_value=True),
+            patch.object(diag, "_localizar_executavel_office", return_value=None),
+            patch.object(diag, "listar_processos_em_execucao") as processos,
+            patch.object(diag, "win32") as com,
+            patch.object(diag, "verificar_outlook_classic", return_value=(None, None)) as outlook,
+            patch.object(diag, "verificar_recursos_sistema"),
+        ):
+            # O processo pode aparecer antes de estar disponível para GetActiveObject.
+            com.GetActiveObject.side_effect = RuntimeError("inicializando")
+            for ativos in (set(), {"powerpnt.exe"}):
+                processos.return_value = ativos
+                diag.verificar_ambiente_completo(testar_com=True, iniciar_powerpoint=False)
+                com.GetActiveObject.assert_not_called()
+                com.DispatchEx.assert_not_called()
+                outlook.assert_called_with(testar_com=True)
+
+            ppt = com.DispatchEx.return_value
+            ppt.Version = "16.0"
+            ppt.Visible = -1
+            ppt.Presentations.Count = 0
+            item = diag.verificar_powerpoint(testar_com=True)
+            self.assertEqual(item.nivel, "OK")
+            com.DispatchEx.assert_called_once_with("PowerPoint.Application")
+            ppt.Quit.assert_not_called()
+
     def test_diagnostico_powerpoint_estados_e_traducao_com(self):
         from unittest.mock import MagicMock, patch
         import core.diagnostico as diag_mod

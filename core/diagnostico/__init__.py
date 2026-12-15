@@ -54,9 +54,11 @@ def verificar_ambiente_completo(
     raiz_dados: Optional[Path] = None,
     pasta_curso: Optional[Path] = None,
     testar_com: bool = False,
+    *,
+    iniciar_powerpoint: bool = True,
 ) -> RelatorioDiagnosticoAmbiente:
-    """Executa o diagnóstico completo de PowerPoint, Outlook Clássico, Login e Recursos."""
-    ppt_item = verificar_powerpoint(testar_com=testar_com)
+    """Permite testar a conta do Outlook sem iniciar o PowerPoint na abertura."""
+    ppt_item = verificar_powerpoint(testar_com=testar_com and iniciar_powerpoint)
     out_app, out_conta = verificar_outlook_classic(testar_com=testar_com)
     rec_item = verificar_recursos_sistema(raiz_dados=raiz_dados, pasta_curso=pasta_curso)
     return RelatorioDiagnosticoAmbiente(

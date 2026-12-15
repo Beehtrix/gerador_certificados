@@ -357,7 +357,9 @@ class TestMainWindowDiagnostico(GuiTestCase):
         janela.close()
 
         # 6. Abertura interativa (auto_verificar_com=True) executa checagem COM automática silenciosa sem travar UI
-        def _fake_check(raiz_dados=None, pasta_curso=None, testar_com=False):
+        def _fake_check(raiz_dados=None, pasta_curso=None, testar_com=False, iniciar_powerpoint=True):
+            if testar_com and iniciar_powerpoint:
+                return relatorio_erro
             return relatorio_ok if testar_com else relatorio_excel_aberto
 
         with patch("gui.main_window.verificar_ambiente_completo", side_effect=_fake_check):

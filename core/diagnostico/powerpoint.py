@@ -93,14 +93,17 @@ def verificar_powerpoint(testar_com: bool = False) -> StatusItemDiagnostico:
             detalhes={"progid_ok": False, "exe_path": str(exe_path), "em_execucao": em_execucao},
         )
 
-    if not testar_com and not em_execucao:
+    # Na abertura do Gerador o PowerPoint pode estar inicializando. Nem mesmo
+    # GetActiveObject deve disputar a sessão do usuário nesse momento.
+    if not testar_com:
+        estado = "em execução" if em_execucao else "instalado"
         return StatusItemDiagnostico(
             chave="powerpoint",
             nome="Microsoft PowerPoint",
             nivel="OK",
-            resumo="Microsoft PowerPoint Desktop instalado e pronto.",
+            resumo=f"Microsoft PowerPoint Desktop {estado}. Conexão COM ainda não testada.",
             orientacao="",
-            detalhes={"progid_ok": True, "exe_path": str(exe_path or ""), "em_execucao": False},
+            detalhes={"progid_ok": True, "exe_path": str(exe_path or ""), "em_execucao": em_execucao},
         )
 
     if win32_mod is None:
@@ -115,22 +118,11 @@ def verificar_powerpoint(testar_com: bool = False) -> StatusItemDiagnostico:
 
     com_local = fn_init_com()
     ppt = None
-    criado_local = False
     try:
         try:
             ppt = win32_mod.GetActiveObject("PowerPoint.Application")
         except Exception:
-            if testar_com:
-                ppt = win32_mod.DispatchEx("PowerPoint.Application")
-                criado_local = True
-            else:
-                return StatusItemDiagnostico(
-                    chave="powerpoint",
-                    nome="Microsoft PowerPoint",
-                    nivel="OK",
-                    resumo="Microsoft PowerPoint Desktop instalado (em execução).",
-                    detalhes={"progid_ok": True, "exe_path": str(exe_path or ""), "em_execucao": em_execucao},
-                )
+            ppt = win32_mod.DispatchEx("PowerPoint.Application")
 
         versao = str(getattr(ppt, "Version", "") or "")
         return StatusItemDiagnostico(
@@ -150,9 +142,7 @@ def verificar_powerpoint(testar_com: bool = False) -> StatusItemDiagnostico:
             detalhes={"progid_ok": progid_ok, "exe_path": str(exe_path or "")},
         )
     finally:
-        if criado_local and ppt is not None:
-            try:
-                ppt.Quit()
-            except Exception:
-                pass
+        # DispatchEx pode compartilhar a sessão que o usuário está abrindo.
+        # Libera apenas a referência do diagnóstico antes de finalizar o COM.
+        ppt = None
         fn_fin_com(com_local)

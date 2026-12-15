@@ -8,11 +8,13 @@ if str(_RAIZ) not in sys.path:
     sys.path.insert(0, str(_RAIZ))
 
 import unittest
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pandas as pd
 from pypdf import PdfWriter
 
 from tests._fixtures import DIRETORIO_RAIZ as diretorio_raiz, TempDirTestCase
+import core.certificados as cert_mod
 from core.config import DEFAULT_ASSUNTO_EMAIL, DEFAULT_CORPO_EMAIL
 from core.certificados import (
     formatar_carga_horaria,
@@ -26,6 +28,71 @@ from core.emails import (
     encontrar_marcadores_desconhecidos,
     renderizar_assunto_email,
 )
+
+
+class TestSessaoPowerPoint(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.aptos = pd.DataFrame([{"Nome": "Ana"}])
+        self.modelo = self.temp_dir / "modelo.pptx"
+        self.saida = self.temp_dir / "todos.pptx"
+        self.ppt = MagicMock(Visible=0, DisplayAlerts=2)
+        self.ppt.Presentations.Count = 0
+        self.copia = self.ppt.Presentations.Open.return_value
+        self.copia.Slides.Count = 1
+        self.copia.SaveAs.side_effect = lambda destino, formato: Path(destino).touch()
+        dispatch = patch.object(cert_mod.win32, "Dispatch", return_value=self.ppt)
+        dispatch.start()
+        self.addCleanup(dispatch.stop)
+        processos = patch.object(cert_mod, "listar_processos_em_execucao", return_value={"python.exe"})
+        self.processos = processos.start()
+        self.addCleanup(processos.stop)
+
+    def test_lote_preserva_powerpoint_ja_aberto_mesmo_sem_documentos_ao_final(self):
+        self.processos.return_value.add("powerpnt.exe")
+        resultado = cert_mod.gerar_todos_certificados(
+            self.aptos, self.modelo, None, self.temp_dir / "pdf", self.temp_dir / "logs",
+            {}, caminho_ppt_junto=self.saida,
+        )
+        self.assertEqual(resultado["Status"].tolist(), ["OK"])
+        self.assertTrue(self.saida.exists())
+        self.assertEqual(self.copia.Close.call_count, 2)
+        self.ppt.Quit.assert_not_called()
+        self.assertEqual(self.ppt.DisplayAlerts, 2)
+
+    def test_preserva_apresentacao_existente_nos_tres_fluxos(self):
+        self.ppt.Presentations.Count = 1
+        cert_mod.gerar_pdf_pessoa(self.aptos.iloc[0], self.modelo, None, self.temp_dir, {})
+        cert_mod.gerar_powerpoint_consolidado(self.aptos, self.modelo, self.saida, {})
+        cert_mod.gerar_todos_certificados(
+            self.aptos, self.modelo, None, self.temp_dir / "pdf", self.temp_dir / "logs", {},
+        )
+        self.assertEqual(self.copia.Close.call_count, 3)
+        self.ppt.Quit.assert_not_called()
+        self.assertEqual(self.ppt.DisplayAlerts, 2)
+
+    def test_preserva_apresentacao_aberta_durante_geracao_com_erro(self):
+        def falhar_ao_salvar(*args):
+            self.ppt.Presentations.Count = 1
+            raise RuntimeError("erro de exportação")
+
+        self.copia.SaveAs.side_effect = falhar_ao_salvar
+        with self.assertRaisesRegex(RuntimeError, "erro de exportação"):
+            cert_mod.gerar_powerpoint_consolidado(self.aptos, self.modelo, self.saida, {})
+        self.copia.Close.assert_called_once()
+        self.ppt.Quit.assert_not_called()
+        self.assertEqual(self.ppt.DisplayAlerts, 2)
+
+    def test_nao_encerra_se_contagem_final_indisponivel(self):
+        type(self.ppt.Presentations).Count = PropertyMock(side_effect=[0, RuntimeError("COM")])
+        cert_mod.gerar_pdf_pessoa(self.aptos.iloc[0], self.modelo, None, self.temp_dir, {})
+        self.ppt.Quit.assert_not_called()
+
+    def test_instancia_fornecida_fica_sob_controle_do_chamador(self):
+        cert_mod.gerar_powerpoint_consolidado(self.aptos, self.modelo, self.saida, {}, powerpoint=self.ppt)
+        self.copia.Close.assert_called_once()
+        self.ppt.Quit.assert_not_called()
+        self.processos.assert_not_called()
 
 
 class TestCertificadosEmails(TempDirTestCase):
@@ -336,8 +403,6 @@ class TestCertificadosEmails(TempDirTestCase):
 
     def test_ausencia_de_core_ui_e_callbacks_certificados_emails(self):
         import threading
-        from unittest.mock import MagicMock, patch
-        import core.certificados as cert_mod
         import core.emails as email_mod
 
         # 1. Garante que core/ui.py foi removido e nenhum módulo core/ o referencia
@@ -369,8 +434,10 @@ class TestCertificadosEmails(TempDirTestCase):
             ev_cancel.set()  # Cancela logo após o 1º certificado
             return out
 
-        fake_ppt = MagicMock()
-        with patch.object(cert_mod.win32, "Dispatch", return_value=fake_ppt), \
+        fake_ppt = MagicMock(Visible=0, DisplayAlerts=2)
+        fake_ppt.Presentations.Count = 0
+        with patch.object(cert_mod, "listar_processos_em_execucao", return_value={"python.exe"}), \
+             patch.object(cert_mod.win32, "Dispatch", return_value=fake_ppt), \
              patch.object(cert_mod, "gerar_pdf_pessoa", side_effect=fake_gerar_pdf):
             df_res = cert_mod.gerar_todos_certificados(
                 df_aptos=df_aptos,

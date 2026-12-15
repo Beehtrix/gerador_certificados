@@ -90,7 +90,7 @@ class DiagnosticoController(QObject):
             self._iniciar_diagnostico_com_silencioso()
 
     def _iniciar_diagnostico_com_silencioso(self) -> None:
-        """Valida PowerPoint e Outlook/conta em segundo plano sem travar abertura ou saída."""
+        """Testa o Outlook em segundo plano sem iniciar o PowerPoint."""
         raiz = self._raiz_dados_getter()
         pasta = self._pasta_curso_getter()
         stop_ev = self._diag_stop_event
@@ -116,6 +116,7 @@ class DiagnosticoController(QObject):
                     raiz_dados=raiz,
                     pasta_curso=pasta,
                     testar_com=True,
+                    iniciar_powerpoint=False,
                 )
                 if not stop_ev.is_set() and shiboken6.isValid(bridge):
                     bridge.concluido.emit(rel)

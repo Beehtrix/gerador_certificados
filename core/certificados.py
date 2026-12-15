@@ -4,11 +4,12 @@ e consolidação em um único PDF (junção de certificados).
 Extraído e adaptado diretamente de certificados.ipynb.
 """
 
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from datetime import datetime
 import re
 import pandas as pd
-from typing import Dict, Any, List, Tuple, Optional, Callable
+from typing import Dict, Any, List, Tuple, Optional, Callable, Iterator
 from pypdf import PdfWriter
 import win32com.client as win32
 from core.caminhos import (
@@ -23,6 +24,7 @@ from core.caminhos import (
     obter_mensagem_orientacao_caminho_profundo,
     esvaziar_pasta,
 )
+from core.diagnostico import listar_processos_em_execucao
 from core.eventos import cancelado, emitir_log, emitir_progresso
 
 
@@ -250,18 +252,63 @@ def substituir_textos_powerpoint(apresentacao, substituicoes: Dict[str, str]):
 
 
 def _iniciar_powerpoint_com():
-    """Inicia instância COM do Microsoft PowerPoint com mensagens amigáveis em português."""
+    """Conecta ao PowerPoint, que pode reutilizar uma instância já aberta."""
     try:
-        ppt = win32.Dispatch("PowerPoint.Application")
+        return win32.Dispatch("PowerPoint.Application")
     except Exception as e:
         from core.diagnostico import traduzir_erro_powerpoint
         raise RuntimeError(traduzir_erro_powerpoint(e)) from e
 
+
+def _powerpoint_ocioso(ppt: Any) -> bool:
+    """Só considera a sessão livre quando o COM confirma que está oculta e vazia."""
     try:
-        ppt.DisplayAlerts = 1  # ppAlertsNone (bloqueia caixas de diálogo modais)
+        return ppt.Visible == 0 and ppt.Presentations.Count == 0
     except Exception:
-        pass
-    return ppt
+        return False
+
+
+@contextmanager
+def _sessao_powerpoint(powerpoint: Optional[Any] = None) -> Iterator[Any]:
+    """Preserva sessões fornecidas pelo chamador ou já em uso antes da geração."""
+    if powerpoint is not None:
+        yield powerpoint
+        return
+
+    processos = listar_processos_em_execucao()
+    ppt = _iniciar_powerpoint_com()
+    if not processos or "powerpnt.exe" in processos or not _powerpoint_ocioso(ppt):
+        yield ppt
+        return
+
+    alertas = None
+    try:
+        with suppress(Exception):
+            alertas = ppt.DisplayAlerts
+            ppt.DisplayAlerts = 1  # ppAlertsNone
+        yield ppt
+    finally:
+        if alertas is not None:
+            with suppress(Exception):
+                ppt.DisplayAlerts = alertas
+        # O usuário pode ter aberto uma apresentação durante a geração.
+        if _powerpoint_ocioso(ppt):
+            with suppress(Exception):
+                ppt.Quit()
+
+
+@contextmanager
+def _abrir_copia_modelo(modelo: Path, powerpoint: Optional[Any]) -> Iterator[Any]:
+    """Fecha apenas a cópia de trabalho, inclusive se a exportação falhar."""
+    with _sessao_powerpoint(powerpoint) as ppt:
+        copia = ppt.Presentations.Open(
+            str(modelo.resolve()), ReadOnly=True, Untitled=True, WithWindow=False,
+        )
+        try:
+            yield copia
+        finally:
+            with suppress(Exception):
+                copia.Close()
 
 
 def gerar_pdf_pessoa(
@@ -308,24 +355,7 @@ def gerar_pdf_pessoa(
         )
         raise ValueError(msg_erro)
 
-    ppt_instancia = powerpoint
-    powerpoint_criado_localmente = False
-    apresentacao = None
-
-    try:
-        if ppt_instancia is None:
-            ppt_instancia = _iniciar_powerpoint_com()
-            powerpoint_criado_localmente = True
-
-        # Abre o modelo diretamente como cópia independente (Untitled=True, ReadOnly=True) e sem janela (WithWindow=False)
-        caminho_modelo_abrir = str(modelo_powerpoint.resolve())
-        apresentacao = ppt_instancia.Presentations.Open(
-            caminho_modelo_abrir,
-            ReadOnly=True,
-            Untitled=True,
-            WithWindow=False,
-        )
-
+    with _abrir_copia_modelo(modelo_powerpoint, powerpoint) as apresentacao:
         substituicoes = criar_substituicoes(linha, config)
         substituir_textos_powerpoint(apresentacao, substituicoes)
 
@@ -336,33 +366,9 @@ def gerar_pdf_pessoa(
         # Salva diretamente em PDF
         apresentacao.SaveAs(str_pdf_final, 32)
 
-        try:
-            apresentacao.Close()
-        except Exception:
-            pass
-        apresentacao = None
-
-        if not existe_com_fallback(caminho_pdf_final):
-            raise FileNotFoundError(f"Falha ao gerar arquivo PDF para {nome}.")
-
-        return caminho_pdf_final
-
-    finally:
-        if apresentacao is not None:
-            try:
-                apresentacao.Close()
-            except Exception:
-                pass
-            apresentacao = None
-
-        if powerpoint_criado_localmente and ppt_instancia is not None:
-            try:
-                ppt_instancia.Quit()
-            except Exception:
-                pass
-            del ppt_instancia
-            import gc
-            gc.collect()
+    if not existe_com_fallback(caminho_pdf_final):
+        raise FileNotFoundError(f"Falha ao gerar arquivo PDF para {nome}.")
+    return caminho_pdf_final
 
 
 def gerar_powerpoint_consolidado(
@@ -396,23 +402,7 @@ def gerar_powerpoint_consolidado(
         )
         raise ValueError(msg_erro)
 
-    ppt_instancia = powerpoint
-    powerpoint_criado_localmente = False
-    apresentacao = None
-
-    try:
-        if ppt_instancia is None:
-            ppt_instancia = _iniciar_powerpoint_com()
-            powerpoint_criado_localmente = True
-
-        caminho_modelo_abrir = str(modelo_powerpoint.resolve())
-        apresentacao = ppt_instancia.Presentations.Open(
-            caminho_modelo_abrir,
-            ReadOnly=True,
-            Untitled=True,
-            WithWindow=False,
-        )
-
+    with _abrir_copia_modelo(modelo_powerpoint, powerpoint) as apresentacao:
         num_slides_modelo = apresentacao.Slides.Count
 
         for _, linha in df_aptos.iterrows():
@@ -429,33 +419,10 @@ def gerar_powerpoint_consolidado(
             apresentacao.Slides(1).Delete()
 
         apresentacao.SaveAs(str_ppt_junto, formato_ppt)
-        try:
-            apresentacao.Close()
-        except Exception:
-            pass
-        apresentacao = None
 
-        if not existe_com_fallback(caminho_ppt_junto):
-            raise FileNotFoundError(f"Falha ao gerar PowerPoint consolidado: {caminho_ppt_junto}")
-
-        return caminho_ppt_junto
-
-    finally:
-        if apresentacao is not None:
-            try:
-                apresentacao.Close()
-            except Exception:
-                pass
-            apresentacao = None
-
-        if powerpoint_criado_localmente and ppt_instancia is not None:
-            try:
-                ppt_instancia.Quit()
-            except Exception:
-                pass
-            del ppt_instancia
-            import gc
-            gc.collect()
+    if not existe_com_fallback(caminho_ppt_junto):
+        raise FileNotFoundError(f"Falha ao gerar PowerPoint consolidado: {caminho_ppt_junto}")
+    return caminho_ppt_junto
 
 
 def gerar_todos_certificados(
@@ -529,11 +496,8 @@ def gerar_todos_certificados(
 
     emitir_log(on_log, "info", f"Iniciando geração de certificados ({total} participante(s) apto(s))...")
 
-    # Inicia o PowerPoint UMA ÚNICA VEZ antes do loop para garantir velocidade e estabilidade total
-    powerpoint = _iniciar_powerpoint_com()
-
     foi_cancelado = False
-    try:
+    with _sessao_powerpoint() as powerpoint:
         for i, (_, linha) in enumerate(df_aptos.iterrows(), start=1):
             if cancelado(cancel_event):
                 foi_cancelado = True
@@ -592,16 +556,6 @@ def gerar_todos_certificados(
         elif cancelado(cancel_event) and not foi_cancelado:
             foi_cancelado = True
             emitir_log(on_log, "aviso", "Geração interrompida antes da consolidação do PowerPoint.")
-
-    finally:
-        if powerpoint is not None:
-            try:
-                powerpoint.Quit()
-            except Exception:
-                pass
-            del powerpoint
-            import gc
-            gc.collect()
 
     df_resultados = pd.DataFrame(resultados)
 
