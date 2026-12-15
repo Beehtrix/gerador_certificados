@@ -31,6 +31,7 @@ from core.config import (
     parse_time,
 )
 from core.cursos_repo import (
+    ResumoImportacaoPresencas,
     aplicar_horario_para_todos_encontros,
     atualizar_horario_encontro,
     importar_convidados,
@@ -427,18 +428,32 @@ class TabArquivosWidget(QWidget):
         if self._pasta_curso is None or not caminhos:
             return
         try:
-            cfg_novo = importar_listas_presenca(self._pasta_curso, caminhos)
-            self.carregar_curso(self._pasta_curso, cfg_novo)
-            self.curso_atualizado.emit(cfg_novo)
-            if self._cfg is not None and self._cfg.eh_palestra:
+            resumo = ResumoImportacaoPresencas()
+            cfg_novo = importar_listas_presenca(self._pasta_curso, caminhos, resumo=resumo)
+            if resumo.importadas or cfg_novo != self._cfg:
+                self.carregar_curso(self._pasta_curso, cfg_novo)
+                self.curso_atualizado.emit(cfg_novo)
+            if resumo.repetidas:
+                self.log_solicitado.emit(
+                    "aviso", "Listas já importadas, ignoradas por conteúdo idêntico: " + ", ".join(resumo.repetidas)
+                )
+                self.drop_presencas.definir_carregado(
+                    f"{len(cfg_novo.encontros)} lista(s) no total. "
+                    f"{len(resumo.repetidas)} repetida(s) ignorada(s)."
+                )
+            if not resumo.importadas:
+                return
+            if resumo.renomeadas:
+                self.log_solicitado.emit("info", "Listas salvas com novo nome: " + ", ".join(resumo.renomeadas))
+            if cfg_novo.eh_palestra:
                 self.log_solicitado.emit(
                     "sucesso",
-                    f"Lista de presença importada: {Path(caminhos[0]).name}. Dados da palestra pré-preenchidos.",
+                    f"Lista de presença importada: {resumo.importadas[0]}. Dados da palestra pré-preenchidos.",
                 )
             else:
                 self.log_solicitado.emit(
                     "sucesso",
-                    f"{len(caminhos)} lista(s) de presença importada(s). Dados do curso pré-preenchidos.",
+                    f"{len(resumo.importadas)} lista(s) de presença importada(s). Dados do curso pré-preenchidos.",
                 )
         except Exception as exc:
             QMessageBox.warning(self, "Erro ao importar presenças", str(exc))

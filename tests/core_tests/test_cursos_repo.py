@@ -14,6 +14,7 @@ import pandas as pd
 
 from tests._fixtures import TempDirTestCase
 from core.cursos_repo import (
+    ResumoImportacaoPresencas,
     aplicar_horario_para_todos_encontros,
     atualizar_horario_encontro,
     calcular_tempo_sugerido_encontro,
@@ -33,6 +34,52 @@ from core.cursos_repo import (
 
 
 class TestCursosRepo(TempDirTestCase):
+
+    def test_listas_homonimas_preservam_encontros_e_ignoram_copias(self):
+        curso, _ = criar_curso("Curso", raiz=self.temp_dir / "dados")
+        pasta = curso / "entrada" / "presencas"
+        listas = []
+        for dia in (11, 12, 13):
+            origem = self.temp_dir / str(dia) / "AttendanceReport.csv"
+            origem.parent.mkdir()
+            origem.write_text(
+                f"1. Resumo\nHora de início\t8/{dia}/26, 8:00:00 AM\n"
+                f"Hora de término\t8/{dia}/26, 9:00:00 AM\n"
+                "Tempo médio de participação\t1h 0m 0s\n2. Participantes\n",
+                encoding="utf-16",
+            )
+            listas.append(origem)
+
+        a, b, c = listas
+        cfg = importar_listas_presenca(curso, [a, b, b])
+        self.assertEqual(len(cfg.encontros), 2)
+        atualizar_horario_encontro(curso, a.name, "08:15", "08:45")
+        copia = self.temp_dir / "renomeada.tsv"
+        copia.write_bytes(b.read_bytes())
+        resumo = ResumoImportacaoPresencas()
+        cfg = importar_listas_presenca(curso, [copia, a, c], resumo=resumo)
+        nomes = ["AttendanceReport.csv", "AttendanceReport_2.csv", "AttendanceReport_3.csv"]
+        self.assertEqual([e.arquivo for e in cfg.encontros], nomes)
+        self.assertEqual(cfg.carga_horaria, 3)
+        self.assertEqual(cfg.encontros[0].horario_inicio, "08:15")
+        self.assertEqual(resumo.repetidas, [copia.name, a.name])
+        self.assertEqual(resumo.importadas, [nomes[2]])
+        self.assertEqual(resumo.renomeadas, [nomes[2]])
+        for nome, origem in zip(nomes, listas):
+            self.assertEqual((pasta / nome).read_bytes(), origem.read_bytes())
+
+    def test_colisao_apos_sanitizar_e_substituicao_explicita(self):
+        curso, _ = criar_curso("Curso", raiz=self.temp_dir / "dados")
+        a = self.temp_dir / "dia  1.csv"
+        b = self.temp_dir / "dia 1.csv"
+        a.write_text("1. Resumo\nTempo médio de participação\t1h\n", encoding="utf-16")
+        b.write_text("1. Resumo\nTempo médio de participação\t2h\n", encoding="utf-16")
+        cfg = importar_listas_presenca(curso, [a, b])
+        self.assertEqual({e.arquivo for e in cfg.encontros}, {"dia 1.csv", "dia 1_2.csv"})
+        interno = curso / "entrada" / "presencas" / "dia 1_2.csv"
+        cfg = importar_listas_presenca(curso, [interno], substituir_existentes=True)
+        self.assertEqual([e.arquivo for e in cfg.encontros], [interno.name])
+        self.assertEqual(interno.read_bytes(), b.read_bytes())
 
     def test_cursos_repo_globais_autopreenchimento_e_justificativas(self):
         raiz = self.temp_dir / "raiz_app"

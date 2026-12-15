@@ -1,5 +1,7 @@
 """Importação de listas, pré-leitura de resumos para autopreenchimento e horários dos encontros."""
 
+from dataclasses import dataclass, field
+from itertools import count
 from pathlib import Path
 from typing import List, Optional, Union
 
@@ -11,6 +13,7 @@ from core.app_paths import (
     obter_pasta_presencas_curso,
 )
 from core.caminhos import (
+    caminho_estendido_path,
     copiar_arquivo_com_fallback,
     existe_com_fallback,
     sanitizar_nome_arquivo,
@@ -23,6 +26,7 @@ from core.config import (
     parse_time,
     salvar_curso_json,
 )
+from core.cursos_repo.assinaturas import _sha256_arquivo
 from core.cursos_repo.repositorio import _limpar_arquivo
 from core.validator import listar_arquivos_validos
 
@@ -186,14 +190,43 @@ def remover_convidados(diretorio_curso: Path) -> CursoConfig:
     return cfg
 
 
+@dataclass
+class ResumoImportacaoPresencas:
+    importadas: List[str] = field(default_factory=list)
+    repetidas: List[str] = field(default_factory=list)
+    renomeadas: List[str] = field(default_factory=list)
+
+
+def _copiar_lista_sem_sobrescrever(origem: Path, pasta: Path) -> Path:
+    base = sanitizar_nome_arquivo(origem.stem)
+    ext = origem.suffix.lower()
+    for numero in count(1):
+        nome = f"{base}{ext}" if numero == 1 else f"{base}_{numero}{ext}"
+        destino = pasta / nome
+        try:
+            # Reserva o nome sem sobrescrever um arquivo criado por outra janela.
+            caminho_estendido_path(destino).touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        try:
+            copiar_arquivo_com_fallback(origem, destino)
+        except Exception:
+            _limpar_arquivo(destino)
+            raise
+        return destino
+
+
 def importar_listas_presenca(
     diretorio_curso: Path,
     origens: List[Union[str, Path]],
     forcar_recalculo: bool = False,
     substituir_existentes: Optional[bool] = None,
+    *,
+    resumo: Optional[ResumoImportacaoPresencas] = None,
 ) -> CursoConfig:
     """
     Copia uma ou mais listas de presença (.csv/.tsv/.txt) para entrada/presencas/ e autopreenche.
+    Em cursos, ignora cópias idênticas e numera arquivos distintos com o mesmo nome.
     Em palestras (ou quando substituir_existentes=True), mantém apenas 1 lista de presença,
     substituindo a anterior.
     """
@@ -221,17 +254,45 @@ def importar_listas_presenca(
             raise ValueError(f"Formato inválido para lista de presença '{origem_path.name}'. Use .csv, .tsv ou .txt.")
         validos.append(origem_path)
 
-    if substituir_existentes and validos:
-        for antigo in listar_arquivos_validos(pasta_pres, (".csv", ".tsv", ".txt")):
-            _limpar_arquivo(antigo)
-        validos = [validos[0]]
+    if resumo is None:
+        resumo = ResumoImportacaoPresencas()
+    existentes = listar_arquivos_validos(pasta_pres, (".csv", ".tsv", ".txt"))
+    if substituir_existentes:
+        validos = validos[:1]
 
+    # Só lê o conteúdo das listas antigas cujo tamanho coincide com alguma entrada.
+    tamanhos = {caminho_estendido_path(p).stat().st_size for p in validos}
+    assinaturas = {}
+    for existente in existentes:
+        if caminho_estendido_path(existente).stat().st_size in tamanhos:
+            assinatura = _sha256_arquivo(existente)
+            if not assinatura:
+                raise OSError(f"Não foi possível verificar a lista de presença '{existente.name}'.")
+            assinaturas[assinatura] = existente
+
+    alterado = False
     for origem_path in validos:
-        ext = origem_path.suffix.lower()
-        nome_limpo = sanitizar_nome_arquivo(origem_path.stem) + ext
-        destino = pasta_pres / nome_limpo
-        copiar_arquivo_com_fallback(origem_path, destino)
+        assinatura = _sha256_arquivo(origem_path)
+        if not assinatura:
+            raise OSError(f"Não foi possível ler a lista de presença '{origem_path.name}'.")
+        if assinatura in assinaturas:
+            destino = assinaturas[assinatura]
+            resumo.repetidas.append(origem_path.name)
+        else:
+            destino = _copiar_lista_sem_sobrescrever(origem_path, pasta_pres)
+            alterado = True
+            assinaturas[assinatura] = destino
+            resumo.importadas.append(destino.name)
+            if destino.name != origem_path.name:
+                resumo.renomeadas.append(destino.name)
+        if substituir_existentes:
+            for antigo in existentes:
+                if antigo != destino:
+                    _limpar_arquivo(antigo)
+                    alterado = True
 
+    if not alterado and not forcar_recalculo and {p.name for p in existentes} == {e.arquivo for e in cfg.encontros}:
+        return cfg
     return sincronizar_encontros_e_autopreencher(diretorio_curso, forcar_recalculo=forcar_recalculo)
 
 

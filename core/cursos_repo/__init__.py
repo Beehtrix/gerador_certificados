@@ -39,6 +39,7 @@ from core.cursos_repo.assinaturas import (
     verificar_desatualizacao_relatorio,
 )
 from core.cursos_repo.encontros import (
+    ResumoImportacaoPresencas,
     _segundos_para_horas_arredondadas,
     aplicar_horario_para_todos_encontros,
     atualizar_horario_encontro,
@@ -112,6 +113,7 @@ __all__ = [
     "gerar_proximo_id_palestra",
     "importar_convidados",
     "importar_listas_presenca",
+    "ResumoImportacaoPresencas",
     "listar_cursos",
     "listar_palestras",
     "listar_participantes_conhecidos_curso",

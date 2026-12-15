@@ -19,6 +19,24 @@ from gui.main_window import MainWindow
 
 class TestTabsEntradaConfig(GuiTestCase):
 
+    def test_importacao_avisa_repetidas_e_conta_apenas_listas_novas(self):
+        janela = MainWindow(raiz_dados=self.temp_dir / "dados")
+        self.addCleanup(janela.close)
+        janela.acao_novo_curso("Curso")
+        aba = janela.tab_arquivos
+        logs = []
+        aba.log_solicitado.connect(lambda nivel, texto: logs.append((nivel, texto)))
+        origem = self.temp_dir / "presenca.csv"
+        origem.write_text("1. Resumo\nTempo médio de participação\t1h\n", encoding="utf-16")
+        aba._ao_importar_presencas([str(origem), str(origem)])
+        self.assertEqual(aba.tabela_encontros.rowCount(), 1)
+        self.assertIn("1 repetida", aba.drop_presencas.lbl_status.text())
+        self.assertTrue(any(n == "sucesso" and t.startswith("1 lista") for n, t in logs))
+        logs.clear()
+        aba._ao_importar_presencas([str(origem)])
+        self.assertTrue(any(n == "aviso" and origem.name in t for n, t in logs))
+        self.assertFalse(any(n == "sucesso" for n, _ in logs))
+
     def test_tab_arquivos_e_tab_config_autopreenchimento_e_edicao(self):
         from core.cursos_repo import obter_curso
 
