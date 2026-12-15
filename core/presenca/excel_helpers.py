@@ -24,6 +24,9 @@ def aplicar_borda_externa_tabela(planilha) -> None:
     """Aplica borda fina cinza (#D9D9D9) nos quatro limites externos da tabela preservando bordas internas."""
     max_row = planilha.max_row
     max_col = planilha.max_column
+    ultima = planilha.column_dimensions.get(get_column_letter(max_col))
+    if max_col > 1 and ultima is not None and ultima.hidden:
+        max_col -= 1
     if max_row < 1 or max_col < 1:
         return
 

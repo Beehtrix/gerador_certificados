@@ -16,6 +16,7 @@ from core.caminhos import (
     garantir_diretorio,
     sanitizar_nome_arquivo,
 )
+from core.presenca.abas_participacao import ID_PARTICIPANTE
 from core.presenca.excel_abas import (
     formatar_aba_certificacao,
     formatar_aba_custos,
@@ -269,10 +270,17 @@ def ajustar_largura_colunas(planilha):
         return
 
     if planilha.title == "Participação por UORG":
-        maior_uorg = max((len(str(c.value)) for c in planilha["A"] if c.value is not None), default=12)
-        planilha.column_dimensions["A"].width = min(max(maior_uorg + 3, 16), 55)
-        planilha.column_dimensions["B"].width = 20
-        planilha.column_dimensions["C"].width = 14
+        col_uorg = "B" if str(planilha.cell(1, 1).value or "").strip() == ID_PARTICIPANTE else "A"
+        if col_uorg == "B":
+            maior_id = max((len(str(c.value)) for c in planilha["A"] if c.value is not None), default=2)
+            planilha.column_dimensions["A"].width = max(maior_id + 3, 6)
+            planilha.column_dimensions["C"].width = 20
+            planilha.column_dimensions["D"].width = 14
+        else:
+            planilha.column_dimensions["B"].width = 20
+            planilha.column_dimensions["C"].width = 14
+        maior_uorg = max((len(str(c.value)) for c in planilha[col_uorg] if c.value is not None), default=12)
+        planilha.column_dimensions[col_uorg].width = min(max(maior_uorg + 3, 16), 55)
         return
 
     if planilha.title == "Participantes":
@@ -280,10 +288,12 @@ def ajustar_largura_colunas(planilha):
         return
 
     for coluna in planilha.columns:
+        cab = str(coluna[0].value or "").strip()
         maior = max((len(str(c.value)) for c in coluna if c.value is not None), default=0)
         letra = coluna[0].column_letter
         largura = min(maior + 3, 50)
-        planilha.column_dimensions[letra].width = max(largura, 12)
+        min_largura = 6 if cab == ID_PARTICIPANTE else 12
+        planilha.column_dimensions[letra].width = max(largura, min_largura)
 
 
 def ajustar_larguras_participantes_palestra(planilha) -> None:
@@ -482,7 +492,8 @@ def exportar_excel(
         aba_presencas = None
 
     if datas_encontros is None and df_interacoes_encontro is not None and "Data" in df_interacoes_encontro.columns:
-        datas_encontros = [str(d).strip() if pd.notna(d) else "" for d in df_interacoes_encontro["Data"]]
+        datas = df_interacoes_encontro.sort_values("ID") if "ID" in df_interacoes_encontro else df_interacoes_encontro
+        datas_encontros = [str(d).strip() if pd.notna(d) else "" for d in datas["Data"]]
 
     nome_seguro = sanitizar_nome_arquivo(caminho_alvo.stem) + caminho_alvo.suffix
     caminho_alvo = caminho_alvo.parent / nome_seguro

@@ -212,7 +212,7 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         ws_custos = wb["Custos"]
         mapa_c = {str(ws_custos.cell(row=r, column=1).value): ws_custos.cell(row=r, column=2).value for r in range(2, ws_custos.max_row + 1)}
         self.assertEqual(mapa_c["Convidados a participar"], "=Indicadores!B2")
-        self.assertEqual(wb["Indicadores"]["B2"].value, "=MAX(0, COUNTA('Certificação'!A:A) - 1)")
+        self.assertEqual(wb["Indicadores"]["B2"].value, "=MAX(0, COUNTA('Certificação'!B:B) - 1)")
         self.assertEqual(mapa_c["Custo por convidado"], "=IF(B2>0, B5/B2, 0)")
 
     def test_formatar_aba_presencas_mesclagem_titulos(self):
@@ -242,6 +242,9 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
         self.assertEqual(ws["D1"].value, "Encontro 2 — 15/09/2026")
         self.assertIsNone(ws["E1"].value)
 
+        self.assertEqual(ws["A1"].value, "Nome")
+        self.assertEqual(ws["A2"].value, "Alice Silva")
+        self.assertEqual(ws["C2"].value, "Presente")
         # Valida alinhamento e formatação de 'Ausente'
         self.assertEqual(ws["B2"].alignment.horizontal, "center")
         self.assertEqual(ws["C2"].alignment.horizontal, "center")
@@ -255,7 +258,7 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
                 ("Justificado", "9C6500", "FDE9A4", "FEF3C7"),
             ):
                 for paridade, fundo in enumerate((par, impar)):
-                    estilo = por_formula[f'AND(TRIM(${coluna}2)="{valor}",MOD(ROW(),2)={paridade})']
+                    estilo = por_formula[f'AND(TRIM(${coluna}2)="{valor}",MOD(SUBTOTAL(103,$A$2:$A2)+1,2)={paridade})']
                     self.assertEqual(estilo.font.color.rgb[-6:], texto)
                     self.assertEqual(estilo.fill.fgColor.rgb[-6:], fundo)
 
@@ -313,7 +316,7 @@ class TestPresencaExcelJustificativas(TempDirTestCase):
             ("NÃO APTO", "C62828", "FFD6DC", "FFEBEE"),
         ):
             for paridade, fundo in enumerate((par, impar)):
-                estilo = por_formula[f'AND(TRIM(E2)="{valor}",MOD(ROW(),2)={paridade})']
+                estilo = por_formula[f'AND(TRIM(E2)="{valor}",MOD(SUBTOTAL(103,$A$2:$A2)+1,2)={paridade})']
                 self.assertEqual(estilo.font.color.rgb[-6:], texto)
                 self.assertEqual(estilo.fill.fgColor.rgb[-6:], fundo)
 

@@ -180,11 +180,11 @@ class TestE2EPipeline(unittest.TestCase):
             ]
         )
 
-        # Valida conteúdo da aba 'Presenças' com títulos mesclados (ID e data)
+        # Valida conteúdo da aba 'Presenças' com ID compacto no início e títulos mesclados
         df_presencas_excel = pd.read_excel(saida_excel, sheet_name="Presenças")
         self.assertEqual(
             list(df_presencas_excel.columns),
-            ["Nome", "Encontro 1 — 14/09/2026", "Unnamed: 2", "Encontro 2 — 15/09/2026", "Unnamed: 4"]
+            ["ID", "Nome", "Encontro 1 — 14/09/2026", "Unnamed: 3", "Encontro 2 — 15/09/2026", "Unnamed: 5"]
         )
         self.assertEqual(list(df_presencas_excel["Nome"]), ["ALICE SILVA", "BRUNO SOUZA", "CARLOS PEREIRA"])
 
@@ -193,39 +193,47 @@ class TestE2EPipeline(unittest.TestCase):
         wb_check = openpyxl.load_workbook(saida_excel)
         ws_pres = wb_check["Presenças"]
         merged_faixas = {str(r) for r in ws_pres.merged_cells.ranges}
-        self.assertIn("B1:C1", merged_faixas)
-        self.assertIn("D1:E1", merged_faixas)
-        self.assertEqual(ws_pres["B1"].value, "Encontro 1 — 14/09/2026")
-        self.assertEqual(ws_pres["D1"].value, "Encontro 2 — 15/09/2026")
+        self.assertIn("C1:D1", merged_faixas)
+        self.assertIn("E1:F1", merged_faixas)
+        self.assertEqual(ws_pres["C1"].value, "Encontro 1 — 14/09/2026")
+        self.assertEqual(ws_pres["E1"].value, "Encontro 2 — 15/09/2026")
 
                 # Valida células e fórmulas dinâmicas da Aba Certificação no openpyxl
         ws_cert = wb["Certificação"]
-        self.assertTrue(str(ws_cert["D2"].value).startswith("=COUNTIFS('Presenças'!B2:"))
-        self.assertTrue(str(ws_cert["E2"].value).startswith("=SUMIF('Presenças'!$B$1:"))
-        self.assertTrue(str(ws_cert["F2"].value).startswith("=IF('Informações do Curso'!$B$"))
-        self.assertTrue(str(ws_cert["G2"].value).startswith("=IF(F2>='Informações do Curso'!$B$"))
-        self.assertTrue(str(ws_cert["H2"].value).startswith("=IF(D2>=MAX(1, ROUNDUP('Custos'!$B$"))
-        self.assertTrue(str(ws_cert["I2"].value).startswith('=IF(AND(G2="APTO"'))
+        self.assertIn("MATCH($A2,'Presenças'!$A$2:$A$4,0)", ws_cert["E2"].value)
+        self.assertTrue(str(ws_cert["F2"].value).startswith("=SUMIF('Presenças'!$C$1:"))
+        self.assertTrue(str(ws_cert["G2"].value).startswith("=IF('Informações do Curso'!$B$"))
+        self.assertTrue(str(ws_cert["H2"].value).startswith("=IF(G2>='Informações do Curso'!$B$"))
+        self.assertTrue(str(ws_cert["I2"].value).startswith("=IF(E2>=MAX(1, ROUNDUP('Custos'!$B$"))
+        self.assertTrue(str(ws_cert["J2"].value).startswith('=IF(AND(H2="APTO"'))
 
         # Valida Formatação Condicional nas colunas de aptidão da Certificação
         self.assertGreater(len(ws_cert.conditional_formatting), 0)
 
         # Valida fórmulas dinâmicas na Aba Interações por participante
         ws_part = wb["Interações por participante"]
-        self.assertEqual(ws_part["B2"].value, "='Certificação'!D2")
-        self.assertEqual(ws_part["D2"].value, "=IF(B2>0, C2/B2, 0)")
-        self.assertEqual(ws_part["F2"].value, "=IF(B2>0, E2/B2, 0)")
+        self.assertIn("MATCH($A2,'Certificação'!$A$2:$A$4,0)", ws_part["C2"].value)
+        self.assertEqual(ws_part["E2"].value, "=IF(C2>0, D2/C2, 0)")
+        self.assertEqual(ws_part["G2"].value, "=IF(C2>0, F2/C2, 0)")
 
         # Valida fórmulas dinâmicas na Aba Interações por encontro
         ws_enc = wb["Interações por encontro"]
-        self.assertTrue(str(ws_enc["D2"].value).startswith("=IFERROR(AVERAGEIF('Presenças'!B:B"))
-        self.assertTrue(str(ws_enc["E2"].value).startswith("=COUNTIFS('Presenças'!C:C"))
+        self.assertIn("INDEX('Presenças'!$C$2:$F$4,0,2*$A2-1)", ws_enc["D2"].value)
+        self.assertIn("INDEX('Presenças'!$C$2:$F$4,0,2*$A2)", ws_enc["E2"].value)
+        self.assertEqual(ws_enc["E2"].number_format, '0" de 3"')
+        self.assertEqual(ws_enc["F2"].value, 1)
+        self.assertEqual(ws_enc["F2"].number_format, '0" de 2"')
+        self.assertEqual(ws_enc["G2"].value, 1)
+        self.assertEqual(ws_enc["G2"].number_format, '0" de 2"')
+        self.assertEqual(ws_enc["F3"].value, 2)
+        self.assertEqual(ws_enc["F3"].number_format, '0" de 2"')
 
         # Valida Aba 1: 'Interações por participante'
         df_int_part_excel = pd.read_excel(saida_excel, sheet_name="Interações por participante")
         self.assertEqual(
             list(df_int_part_excel.columns),
             [
+                "ID",
                 "Participante",
                 "Qtd Presenças",
                 "Câmera",
@@ -270,9 +278,9 @@ class TestE2EPipeline(unittest.TestCase):
         self.assertEqual(enc1["Data"], "14/09/2026")
         self.assertEqual(enc1["CH Realizada"], pd.Timedelta(hours=4))
         self.assertEqual(enc1["Tempo Médio"], "03:00:00")
-        self.assertEqual(enc1["Presentes"], "2 de 3")
-        self.assertEqual(enc1["Ligou a câmera"], "1 de 2")
-        self.assertEqual(enc1["Ligou o microfone"], "1 de 2")
+        self.assertEqual(enc1["Presentes"], 2)
+        self.assertEqual(enc1["Ligou a câmera"], 1)
+        self.assertEqual(enc1["Ligou o microfone"], 1)
         self.assertEqual(enc1["Levantou a mão"], 1)
         self.assertEqual(enc1["Reações"], 5)
 
@@ -281,9 +289,9 @@ class TestE2EPipeline(unittest.TestCase):
         self.assertEqual(enc2["Data"], "15/09/2026")
         self.assertEqual(enc2["CH Realizada"], pd.Timedelta(hours=4))
         self.assertEqual(enc2["Tempo Médio"], "03:00:00")
-        self.assertEqual(enc2["Presentes"], "2 de 3")
-        self.assertEqual(enc2["Ligou a câmera"], "2 de 2")
-        self.assertEqual(enc2["Ligou o microfone"], "1 de 2")
+        self.assertEqual(enc2["Presentes"], 2)
+        self.assertEqual(enc2["Ligou a câmera"], 2)
+        self.assertEqual(enc2["Ligou o microfone"], 1)
         self.assertEqual(enc2["Levantou a mão"], 2)
         self.assertEqual(enc2["Reações"], 2)
 
@@ -297,7 +305,7 @@ class TestE2EPipeline(unittest.TestCase):
         # Valida células e fórmulas dinâmicas da Aba Indicadores no openpyxl
         ws_ind = wb["Indicadores"]
         mapa_ind_wb = {str(ws_ind.cell(row=r, column=1).value): ws_ind.cell(row=r, column=2).value for r in range(2, ws_ind.max_row + 1)}
-        self.assertEqual(mapa_ind_wb["Convidados a participar"], "=MAX(0, COUNTA('Certificação'!A:A) - 1)")
+        self.assertEqual(mapa_ind_wb["Convidados a participar"], "=MAX(0, COUNTA('Certificação'!B:B) - 1)")
         self.assertTrue(str(mapa_ind_wb["Participantes totais"]).startswith("=COUNTIF("))
         self.assertTrue(str(mapa_ind_wb["Participantes certificados"]).startswith("=COUNTIF("))
         self.assertEqual(mapa_ind_wb["Carga horária realizada"], "=SUM('Interações por encontro'!C:C)")
@@ -445,9 +453,9 @@ class TestE2EPipeline(unittest.TestCase):
         df_pres = pd.read_excel(saida_excel, sheet_name="Presenças")
         carlos = df_pres[df_pres["Nome"] == "CARLOS PEREIRA"].iloc[0]
         self.assertEqual(carlos["Encontro 1 — 14/09/2026"], pd.Timedelta(0))
-        self.assertEqual(carlos["Unnamed: 2"], "Ausente")
+        self.assertEqual(carlos["Unnamed: 3"], "Ausente")
         self.assertEqual(carlos["Encontro 2 — 15/09/2026"], pd.Timedelta(hours=4))
-        self.assertEqual(carlos["Unnamed: 4"], "Presente")
+        self.assertEqual(carlos["Unnamed: 5"], "Presente")
 
         # 2. Valida Aba 'Interações por encontro': Linhas ordenadas por data cronológica
         df_int_enc = pd.read_excel(saida_excel, sheet_name="Interações por encontro")
@@ -575,7 +583,7 @@ class TestE2EPipeline(unittest.TestCase):
             self.assertEqual(df_enc.iloc[0]["Data"], "02/08/2026")
             self.assertEqual(df_enc.iloc[0]["CH Realizada"], pd.Timedelta(hours=4))
             self.assertEqual(df_enc.iloc[0]["Tempo Médio"], "03:00:00")
-            self.assertEqual(df_enc.iloc[0]["Presentes"], "2 de 3")
+            self.assertEqual(df_enc.iloc[0]["Presentes"], 2)
 
             df_ind = pd.read_excel(saida_excel, sheet_name="Indicadores")
             mapa_ind = dict(zip(df_ind["Indicador"], df_ind["Resultado"]))
@@ -591,10 +599,12 @@ class TestE2EPipeline(unittest.TestCase):
             # Verifica preservação das referências de fórmula ($B$3, $B$8, $B$9) e interações da Seção 2
             import openpyxl
             wb_check = openpyxl.load_workbook(saida_excel)
+            ws_enc = wb_check["Interações por encontro"]
+            self.assertEqual(ws_enc["E2"].number_format, '0" de 3"')
             ws_cert = wb_check["Certificação"]
-            self.assertEqual(ws_cert["F2"].value, "=IF('Informações do Curso'!$B$3>0, (E2*24)/'Informações do Curso'!$B$3, 0)")
-            self.assertEqual(ws_cert["G2"].value, '=IF(F2>=\'Informações do Curso\'!$B$8, "APTO", "NÃO APTO")')
-            self.assertTrue(str(ws_cert["H2"].value).startswith("=IF(D2>=MAX(1, ROUNDUP('Custos'!$B$6 * 'Informações do Curso'!$B$9, 0))"))
+            self.assertEqual(ws_cert["G2"].value, "=IF('Informações do Curso'!$B$3>0, (F2*24)/'Informações do Curso'!$B$3, 0)")
+            self.assertEqual(ws_cert["H2"].value, '=IF(G2>=\'Informações do Curso\'!$B$8, "APTO", "NÃO APTO")')
+            self.assertTrue(str(ws_cert["I2"].value).startswith("=IF(E2>=MAX(1, ROUNDUP('Custos'!$B$6 * 'Informações do Curso'!$B$9, 0))"))
 
             df_part = pd.read_excel(saida_excel, sheet_name="Interações por participante")
             alice_int = df_part[df_part["Participante"] == "ALICE SILVA"].iloc[0]

@@ -3,6 +3,7 @@ Testes específicos para validação das fórmulas dinâmicas e formatação con
 em todas as abas da planilha do relatório de presenças (modelo híbrido Python + Excel).
 """
 
+import os
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -21,12 +22,15 @@ from core.presenca import (
     exportar_excel,
 )
 from core.certificados import carregar_relatorio_presenca, filtrar_aptos
+from core.presenca.pipeline import carregar_matriz_presencas
 
 
 class TestFormulasCompletas(unittest.TestCase):
 
     def setUp(self):
-        self.temp_dir = Path(tempfile.mkdtemp())
+        temporario = tempfile.TemporaryDirectory()
+        self.addCleanup(temporario.cleanup)
+        self.temp_dir = Path(temporario.name)
         self.saida_excel = self.temp_dir / "Relatorio_Formulas_Teste.xlsx"
 
         self.config = {
@@ -58,6 +62,7 @@ class TestFormulasCompletas(unittest.TestCase):
             "Apto em Ambos": ["APTO", "NÃO APTO", "NÃO APTO"],
         })
 
+        self.relatorio["ID"] = [1, 2, 3]
         self.df_presencas = criar_aba_presencas(self.relatorio, quantidade_encontros=2)
         self.df_certificacao = organizar_colunas(self.relatorio, quantidade_encontros=2)
 
@@ -114,31 +119,192 @@ class TestFormulasCompletas(unittest.TestCase):
 
         self.wb = openpyxl.load_workbook(self.saida_excel)
 
+    def test_filtros_tabelas_e_ids_iniciais(self):
+        filtros = {"Presenças": "A1:F4", "Certificação": "A1:J4", "Interações por participante": "A1:I4",
+                   "Interações por encontro": "A1:I3"}
+        for aba in self.wb:
+            self.assertEqual(aba.auto_filter.ref, filtros.get(aba.title))
+            if aba.title in filtros:
+                formulas = [r.formula[0] for faixa in aba.conditional_formatting for r in faixa.rules]
+                for paridade in (0, 1):
+                    self.assertIn(f"MOD(SUBTOTAL(103,$A$2:$A2)+1,2)={paridade}", formulas)
+        botoes = self.wb["Presenças"].auto_filter.filterColumn
+        self.assertEqual([c.colId for c in botoes if c.hiddenButton and not c.showButton], [2, 3, 4, 5])
+        for nome in ("Certificação", "Presenças", "Interações por participante", "Interações por encontro"):
+            aba = self.wb[nome]
+            self.assertEqual(aba["A1"].value, "ID")
+            self.assertFalse(aba.column_dimensions["A"].hidden)
+            self.assertLessEqual(aba.column_dimensions["A"].width, 8.5)
+        for nome in ("Certificação", "Presenças", "Interações por participante"):
+            aba = self.wb[nome]
+            self.assertEqual([c.value for c in aba["A"][1:]], [1, 2, 3])
+
+    def test_matriz_usa_id_com_homonimos_e_ordens_diferentes(self):
+        self.relatorio["Nome"] = ["Ágata Silva", "Ágata Silva", "Ana Lima"]
+        self.relatorio.loc[1, "Comparecimento 1"] = "Justificado"
+        cert = organizar_colunas(self.relatorio)
+        pres = criar_aba_presencas(self.relatorio, 2).iloc[::-1]
+        part = criar_aba_interacoes_participante(self.relatorio.iloc[[2, 1, 0]], [], [])
+        self.assertEqual(part["ID"].tolist(), [2, 1, 3])
+        exportar_excel(cert, self.saida_excel, df_presencas=pres, df_interacoes_participante=part,
+                       df_custos=self.df_custos, df_informacoes=self.df_info)
+        matriz = carregar_matriz_presencas(self.saida_excel)
+        linhas = matriz["participantes"]
+        self.assertEqual([p["email"] for p in linhas], cert["Email"].tolist())
+        self.assertEqual([p["encontros"][0]["status"] for p in linhas], ["Presente", "Justificado", "Ausente"])
+        self.assertEqual(len(matriz["titulos_encontros"]), 2)
+
+    def test_encontros_preservam_ordem_da_base_e_datas_repetidas(self):
+        datas = ["12/09/2026", "10/09/2026", "10/09/2026"]
+        resumos = [{"data": data, "duracao_segundos": 3600} for data in datas]
+        resultados = [pd.DataFrame({"Compareceu": ["Presente"] * n, "Duração da Reunião": ["01:00:00"] * n})
+                      for n in (1, 2, 3)]
+        encontros = criar_aba_interacoes_encontro(3, resumos, [pd.DataFrame()] * 3, resultados)
+        self.assertEqual(encontros["Data"].tolist(), datas)
+        self.assertEqual(encontros["ID"].tolist(), [1, 2, 3])
+        self.assertEqual(encontros["Presentes"].tolist(), ["1 de 3", "2 de 3", "3 de 3"])
+
+    def test_rejeita_ids_duplicados_ou_inconsistentes_na_matriz(self):
+        for ids in ([1, 1, 3], [1, 2, 4]):
+            with self.subTest(ids=ids):
+                pres = self.df_presencas.copy()
+                pres["ID"] = ids
+                exportar_excel(self.df_certificacao, self.saida_excel, df_presencas=pres)
+                with self.assertRaisesRegex(ValueError, "Gere o relatório novamente"):
+                    carregar_matriz_presencas(self.saida_excel)
+
+    @unittest.skipUnless(os.getenv("TESTAR_EXCEL_COM") == "1", "Requer Excel Desktop e TESTAR_EXCEL_COM=1")
+    def test_ordenacao_e_filtros_excel_real(self):
+        import pythoncom
+        import win32com.client as win32
+
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+        self.addCleanup(pythoncom.CoUninitialize)
+        excel = win32.DispatchEx("Excel.Application")
+        livro = None
+        try:
+            excel.DisplayAlerts = False
+            livro = excel.Workbooks.Open(str(self.saida_excel))
+            cert = livro.Worksheets("Certificação")
+            self.assertEqual(cert.AutoFilter.Range.Address, "$A$1:$J$4")
+
+            def conferir_cores(aba, linhas):
+                for i, linha in enumerate(linhas):
+                    cor = aba.Range(f"A{linha}").DisplayFormat.Interior.Color
+                    self.assertEqual(cor, (0xF2F2F2, 0xFFFFFF)[i % 2], (aba.Name, linha))
+
+            def conferir():
+                excel.CalculateFull()
+                for linha in cert.Range("A2:J4").Value2:
+                    chave = int(linha[0])
+                    self.assertEqual(linha[1], self.relatorio.iloc[chave - 1]["Nome"])
+                    self.assertEqual(linha[4], 3 - chave)
+                    self.assertAlmostEqual(linha[5] * 24, (3 - chave) * 4)
+                    self.assertEqual(linha[7:10], ("APTO" if chave == 1 else "NÃO APTO",) * 3)
+                for linha in livro.Worksheets("Interações por participante").Range("A2:I4").Value2:
+                    self.assertEqual(linha[2], 3 - int(linha[0]))
+                ws_enc = livro.Worksheets("Interações por encontro")
+                for idx_linha, linha in enumerate(ws_enc.Range("A2:G3").Value2, start=2):
+                    id_enc = int(linha[0])
+                    self.assertEqual(int(linha[4]), 3 - id_enc)
+                    self.assertEqual(ws_enc.Range(f"E{idx_linha}").Text, f"{3 - id_enc} de 3")
+                    self.assertAlmostEqual(linha[3] * 24, 4)
+                    self.assertIsInstance(linha[5], (int, float))
+                    self.assertIsInstance(linha[6], (int, float))
+                self.assertEqual(livro.Worksheets("Indicadores").Range("B4").Value2, 1)
+
+            def ordenar(*criterios):
+                ordenacao = cert.AutoFilter.Sort
+                ordenacao.SortFields.Clear()
+                for coluna, ordem in criterios:
+                    ordenacao.SortFields.Add(cert.Range(f"{coluna}2:{coluna}4"), 0, ordem)
+                ordenacao.Header = 1  # xlYes
+                ordenacao.Apply()
+                conferir()
+
+            conferir()
+            for col in "ABCDEFGHIJ":
+                for ordem in (2, 1):
+                    ordenar((col, ordem))
+                    valores = [r[0] for r in cert.Range(f"{col}2:{col}4").Value2]
+                    self.assertEqual(valores, sorted(valores, reverse=ordem == 2))
+            ordenar(("C", 1), ("B", 1))
+            conferir_cores(cert, [2, 3, 4])
+            for nome, inicio, fim, colunas in (("Presenças", 2, 4, "AB"),
+                                               ("Interações por participante", 2, 4, "AB"),
+                                               ("Interações por encontro", 2, 3, "AEFG")):
+                aba = livro.Worksheets(nome)
+                for coluna in colunas:
+                    chave = aba.Range(f"{coluna}{inicio}:{coluna}{fim}")
+                    for ordem in (2, 1):
+                        ordenacao = aba.AutoFilter.Sort
+                        ordenacao.SortFields.Clear()
+                        ordenacao.SortFields.Add(chave, 0, ordem)
+                        ordenacao.Header = 1
+                        ordenacao.Apply()
+                        valores = [r[0] for r in chave.Value2]
+                        self.assertEqual(valores, sorted(valores, reverse=ordem == 2))
+                        conferir()
+                        conferir_cores(aba, range(inicio, fim + 1))
+            intervalo = cert.AutoFilter.Range
+            intervalo.AutoFilter(3, "SGP")
+            self.assertEqual(excel.WorksheetFunction.Subtotal(103, cert.Range("A2:A4")), 1)
+            cert.ShowAllData()
+            intervalo.AutoFilter(3, ("DIR", "SGP"), 7)
+            self.assertEqual(excel.WorksheetFunction.Subtotal(103, cert.Range("A2:A4")), 2)
+            conferir_cores(cert, [2, 4])
+            self.assertEqual(cert.Range("H2").DisplayFormat.Interior.Color, 0xE3F5DC)
+            self.assertEqual(cert.Range("H4").DisplayFormat.Interior.Color, 0xEEEBFF)
+            intervalo.AutoFilter(8, "APTO")
+            self.assertEqual(excel.WorksheetFunction.Subtotal(103, cert.Range("A2:A4")), 1)
+            conferir()
+            livro.Close(SaveChanges=True)
+            livro = None
+            livro = excel.Workbooks.Open(str(self.saida_excel))
+            cert = livro.Worksheets("Certificação")
+            conferir()
+            self.assertTrue(cert.FilterMode)
+            cert.ShowAllData()
+            conferir()
+        finally:
+            if livro is not None:
+                livro.Close(SaveChanges=False)
+            excel.Quit()
+
+        matriz = carregar_matriz_presencas(self.saida_excel)
+        self.assertEqual(len(matriz["participantes"]), 3)
+        self.assertEqual({p["nome"]: p["presencas"] for p in matriz["participantes"]},
+                         {"Ana Silva": 2, "Beto Souza": 1, "Caio Lima": 0})
+        aptos, demais = filtrar_aptos(carregar_relatorio_presenca(self.saida_excel))
+        self.assertEqual(aptos["Nome"].tolist(), ["Ana Silva"])
+        self.assertEqual(len(demais), 2)
+
     def test_formulas_aba_certificacao(self):
         ws = self.wb["Certificação"]
 
         # Linha 2 (Ana Silva)
-        # Presenças: COUNTIFS dinâmico no intervalo B2:E2
-        formula_pres = str(ws["D2"].value)
-        self.assertEqual(formula_pres, '=COUNTIFS(\'Presenças\'!B2:E2, "?*", \'Presenças\'!B2:E2, "<>Ausente")')
+        # Busca a linha pelo ID local, com intervalos absolutos na origem.
+        linha = "INDEX('Presenças'!$C$2:$F$4,MATCH($A2,'Presenças'!$A$2:$A$4,0),0)"
+        formula_pres = str(ws["E2"].value)
+        self.assertEqual(formula_pres, f'=COUNTIFS({linha}, "?*", {linha}, "<>Ausente")')
 
-        # CH Total: soma de durações via SUMIF no cabeçalho B1:E1
-        self.assertEqual(ws["E2"].value, "=SUMIF('Presenças'!$B$1:$E$1, \"Encontro*\", 'Presenças'!B2:E2)")
-        self.assertEqual(ws["E2"].number_format, "[h]:mm:ss")
+        # CH Total: soma de durações via SUMIF no cabeçalho C1:F1
+        self.assertEqual(ws["F2"].value, f"=SUMIF('Presenças'!$C$1:$F$1, \"Encontro*\", {linha})")
+        self.assertEqual(ws["F2"].number_format, "[h]:mm:ss")
 
-        # % da CH Total: (E2*24) / Informações do Curso!$B$3
-        self.assertEqual(ws["F2"].value, "=IF('Informações do Curso'!$B$3>0, (E2*24)/'Informações do Curso'!$B$3, 0)")
-        self.assertEqual(ws["F2"].number_format, "0.0%")
+        # % da CH Total: (F2*24) / Informações do Curso!$B$3
+        self.assertEqual(ws["G2"].value, "=IF('Informações do Curso'!$B$3>0, (F2*24)/'Informações do Curso'!$B$3, 0)")
+        self.assertEqual(ws["G2"].number_format, "0.0%")
 
-        # Apto por CH: IF(F2 >= Informações do Curso!$B$8)
-        self.assertEqual(ws["G2"].value, '=IF(F2>=\'Informações do Curso\'!$B$8, "APTO", "NÃO APTO")')
+        # Apto por CH: IF(G2 >= Informações do Curso!$B$8)
+        self.assertEqual(ws["H2"].value, '=IF(G2>=\'Informações do Curso\'!$B$8, "APTO", "NÃO APTO")')
 
-        # Apto por Presença: IF(D2 >= MAX(1, ROUNDUP(Custos!$B$6 * Informações do Curso!$B$9, 0)))
-        formula_apto_pres = str(ws["H2"].value)
-        self.assertTrue(formula_apto_pres.startswith("=IF(D2>=MAX(1, ROUNDUP('Custos'!$B$6 * 'Informações do Curso'!$B$9, 0)), \"APTO\", \"NÃO APTO\")"))
+        # Apto por Presença: IF(E2 >= MAX(1, ROUNDUP(Custos!$B$6 * Informações do Curso!$B$9, 0)))
+        formula_apto_pres = str(ws["I2"].value)
+        self.assertTrue(formula_apto_pres.startswith("=IF(E2>=MAX(1, ROUNDUP('Custos'!$B$6 * 'Informações do Curso'!$B$9, 0)), \"APTO\", \"NÃO APTO\")"))
 
-        # Apto em Ambos: IF(AND(G2="APTO", H2="APTO"), "APTO", "NÃO APTO")
-        self.assertEqual(ws["I2"].value, '=IF(AND(G2="APTO", H2="APTO"), "APTO", "NÃO APTO")')
+        # Apto em Ambos: IF(AND(H2="APTO", I2="APTO"), "APTO", "NÃO APTO")
+        self.assertEqual(ws["J2"].value, '=IF(AND(H2="APTO", I2="APTO"), "APTO", "NÃO APTO")')
 
     def test_formatacao_condicional_certificacao(self):
         ws = self.wb["Certificação"]
@@ -146,29 +312,29 @@ class TestFormulasCompletas(unittest.TestCase):
         self.assertEqual(ws["A2"].fill.fgColor.rgb[-6:], "F2F2F2")
         self.assertEqual(ws["A3"].fill.fgColor.rgb[-6:], "FFFFFF")
         self.assertEqual(ws["A4"].fill.fgColor.rgb[-6:], "F2F2F2")
-        self.assertEqual(ws["G2"].fill.fgColor.rgb[-6:], "DCF5E3")
-        self.assertEqual(ws["G3"].fill.fgColor.rgb[-6:], "FFEBEE")
-        self.assertEqual(ws["G4"].fill.fgColor.rgb[-6:], "FFD6DC")
-        for coord in ("G2", "H2", "G3"):
+        self.assertEqual(ws["H2"].fill.fgColor.rgb[-6:], "DCF5E3")
+        self.assertEqual(ws["H3"].fill.fgColor.rgb[-6:], "FFEBEE")
+        self.assertEqual(ws["H4"].fill.fgColor.rgb[-6:], "FFD6DC")
+        for coord in ("H2", "I2", "H3"):
             borda = ws[coord].border
             for lado in (borda.left, borda.right, borda.top, borda.bottom):
                 self.assertIsNone(lado.style if lado is not None else None)
-        self.assertEqual(ws["I2"].border.right.style, "thin")
-        self.assertEqual(ws["I2"].border.right.color.rgb[-6:], "D9D9D9")
-        self.assertIsNone(ws["I2"].border.left.style)
-        self.assertEqual(ws["G4"].border.bottom.style, "thin")
-        self.assertEqual(ws["G4"].border.bottom.color.rgb[-6:], "D9D9D9")
-        self.assertIsNone(ws["G4"].border.top.style)
+        self.assertEqual(ws["J2"].border.right.style, "thin")
+        self.assertEqual(ws["J2"].border.right.color.rgb[-6:], "D9D9D9")
+        self.assertIsNone(ws["J2"].border.left.style)
+        self.assertEqual(ws["H4"].border.bottom.style, "thin")
+        self.assertEqual(ws["H4"].border.bottom.color.rgb[-6:], "D9D9D9")
+        self.assertIsNone(ws["H4"].border.top.style)
 
-        # Verifica se foram registradas regras de formatação condicional zebradas cobrindo G2:I4
+        # Verifica se foram registradas regras de formatação condicional zebradas cobrindo H2:J4
         cf_regras = list(ws.conditional_formatting)
         self.assertGreater(len(cf_regras), 0)
 
         faixas = [str(r.sqref) for r in cf_regras]
-        self.assertTrue(any("G2:I" in f for f in faixas))
+        self.assertTrue(any("H2:J" in f for f in faixas))
 
         # Verifica as 4 regras zebradas (APTO e NÃO APTO para linhas pares e ímpares)
-        regras = [r for cf in cf_regras for r in cf.rules]
+        regras = ws.conditional_formatting["H2:J4"]
         self.assertEqual(len(regras), 4)
         por_formula = {r.formula[0]: r.dxf for r in regras}
         for valor, cor_txt, fundo_par, fundo_impar in (
@@ -176,7 +342,7 @@ class TestFormulasCompletas(unittest.TestCase):
             ("NÃO APTO", "C62828", "FFD6DC", "FFEBEE"),
         ):
             for paridade, fundo in enumerate((fundo_par, fundo_impar)):
-                estilo = por_formula[f'AND(TRIM(G2)="{valor}",MOD(ROW(),2)={paridade})']
+                estilo = por_formula[f'AND(TRIM(H2)="{valor}",MOD(SUBTOTAL(103,$A$2:$A2)+1,2)={paridade})']
                 self.assertEqual(estilo.fill.fill_type, "solid")
                 self.assertEqual(estilo.fill.start_color.rgb[-6:], fundo)
                 self.assertEqual(estilo.fill.end_color.rgb[-6:], fundo)
@@ -187,15 +353,15 @@ class TestFormulasCompletas(unittest.TestCase):
         ws = self.wb["Interações por participante"]
 
         # Qtd Presenças vinculada à Certificação
-        self.assertEqual(ws["B2"].value, "='Certificação'!D2")
+        self.assertEqual(ws["C2"].value, "=INDEX('Certificação'!$E$2:$E$4,MATCH($A2,'Certificação'!$A$2:$A$4,0),0)")
 
-        # % Câmera: IF(B2>0, C2/B2, 0)
-        self.assertEqual(ws["D2"].value, "=IF(B2>0, C2/B2, 0)")
-        self.assertEqual(ws["D2"].number_format, "0.0%")
+        # % Câmera: IF(C2>0, D2/C2, 0)
+        self.assertEqual(ws["E2"].value, "=IF(C2>0, D2/C2, 0)")
+        self.assertEqual(ws["E2"].number_format, "0.0%")
 
-        # % Microfone: IF(B2>0, E2/B2, 0)
-        self.assertEqual(ws["F2"].value, "=IF(B2>0, E2/B2, 0)")
-        self.assertEqual(ws["F2"].number_format, "0.0%")
+        # % Microfone: IF(C2>0, F2/C2, 0)
+        self.assertEqual(ws["G2"].value, "=IF(C2>0, F2/C2, 0)")
+        self.assertEqual(ws["G2"].number_format, "0.0%")
 
     def test_formulas_aba_interacoes_encontro(self):
         ws = self.wb["Interações por encontro"]
@@ -204,19 +370,133 @@ class TestFormulasCompletas(unittest.TestCase):
         self.assertEqual(ws["C2"].value, timedelta(hours=4))
         self.assertEqual(ws["C2"].number_format, "[h]:mm:ss")
 
-        self.assertEqual(ws["D2"].value, '=IFERROR(AVERAGEIF(\'Presenças\'!B:B, ">0"), 0)')
+        self.assertEqual(ws["D2"].value, '=IFERROR(AVERAGEIF(INDEX(\'Presenças\'!$C$2:$F$4,0,2*$A2-1), ">0"), 0)')
         self.assertEqual(ws["D2"].number_format, "[h]:mm:ss")
 
         formula_pres = str(ws["E2"].value)
-        self.assertTrue(formula_pres.startswith("=COUNTIFS('Presenças'!C:C, \"<>Ausente\""))
-        self.assertIn("de", formula_pres)
-        self.assertIn("Indicadores!$B$2", formula_pres)
+        self.assertEqual(
+            formula_pres,
+            '=COUNTIFS(INDEX(\'Presenças\'!$C$2:$F$4,0,2*$A2), "<>Ausente", INDEX(\'Presenças\'!$C$2:$F$4,0,2*$A2), "<>")',
+        )
+        self.assertEqual(ws["E2"].number_format, '0" de 3"')
 
-        # Colunas de câmera, microfone, mãos e reações SEM fórmulas (pré-calculadas)
-        self.assertFalse(str(ws["F2"].value).startswith("="))
-        self.assertFalse(str(ws["G2"].value).startswith("="))
+        # Colunas de câmera e microfone numéricas com total visível no formato
+        self.assertEqual(ws["F2"].value, 1)
+        self.assertEqual(ws["F2"].number_format, '0" de 2"')
+        self.assertEqual(ws["G2"].value, 1)
+        self.assertEqual(ws["G2"].number_format, '0" de 2"')
         self.assertFalse(str(ws["H2"].value).startswith("="))
         self.assertFalse(str(ws["I2"].value).startswith("="))
+
+        wb_cache = openpyxl.load_workbook(self.saida_excel, data_only=True)
+        try:
+            self.assertEqual(wb_cache["Interações por encontro"]["E2"].value, 2)
+        finally:
+            wb_cache.close()
+
+    def test_contagens_encontro_numericas_mantem_total_visivel(self):
+        saida_dezena = self.temp_dir / "Relatorio_Dezenas.xlsx"
+        df_enc = pd.DataFrame({
+            "ID": [1, 2],
+            "Data": ["10/09/2026", "11/09/2026"],
+            "CH Realizada": [4 / 24, 4 / 24],
+            "Tempo Médio": ["02:00:00", "02:00:00"],
+            "Presentes": ["10 de 30", "2 de 30"],
+            "Ligou a câmera": ["10 de 20", "2 de 15"],
+            "Ligou o microfone": ["10 de 20", "2 de 15"],
+            "Levantou a mão": [1, 2],
+            "Reações": [3, 4],
+        })
+        exportar_excel(
+            relatorio=self.df_certificacao,
+            caminho_saida=saida_dezena,
+            df_presencas=self.df_presencas,
+            df_informacoes=self.df_info,
+            df_interacoes_participante=self.df_part,
+            df_interacoes_encontro=df_enc,
+            df_indicadores=self.df_ind,
+            df_custos=self.df_custos,
+        )
+        wb_f = openpyxl.load_workbook(saida_dezena, data_only=False)
+        wb_v = openpyxl.load_workbook(saida_dezena, data_only=True)
+        try:
+            ws_f = wb_f["Interações por encontro"]
+            ws_v = wb_v["Interações por encontro"]
+            self.assertEqual(ws_v["E2"].value, 10)
+            self.assertEqual(ws_v["E3"].value, 2)
+            self.assertEqual(ws_f["E2"].number_format, '0" de 30"')
+            self.assertEqual(ws_f["E3"].number_format, '0" de 30"')
+            self.assertEqual(ws_f["F2"].value, 10)
+            self.assertEqual(ws_f["F3"].value, 2)
+            self.assertEqual(ws_f["F2"].number_format, '0" de 20"')
+            self.assertEqual(ws_f["F3"].number_format, '0" de 15"')
+            self.assertEqual(ws_f["G2"].value, 10)
+            self.assertEqual(ws_f["G3"].value, 2)
+            self.assertEqual(ws_f["G2"].number_format, '0" de 20"')
+            self.assertEqual(ws_f["G3"].number_format, '0" de 15"')
+        finally:
+            wb_f.close()
+            wb_v.close()
+
+    @unittest.skipUnless(os.getenv("TESTAR_EXCEL_COM") == "1", "Requer Excel Desktop e TESTAR_EXCEL_COM=1")
+    def test_ordenacao_numerica_contagens_encontro_excel_real(self):
+        import pythoncom
+        import win32com.client as win32
+
+        saida_dezena = self.temp_dir / "Relatorio_Dezenas_COM.xlsx"
+        df_enc = pd.DataFrame({
+            "ID": [1, 2],
+            "Data": ["10/09/2026", "11/09/2026"],
+            "CH Realizada": [4 / 24, 4 / 24],
+            "Tempo Médio": ["02:00:00", "02:00:00"],
+            "Presentes": ["10 de 30", "2 de 30"],
+            "Ligou a câmera": ["10 de 20", "2 de 15"],
+            "Ligou o microfone": ["10 de 20", "2 de 15"],
+            "Levantou a mão": [1, 2],
+            "Reações": [3, 4],
+        })
+        exportar_excel(
+            relatorio=self.df_certificacao,
+            caminho_saida=saida_dezena,
+            df_informacoes=self.df_info,
+            df_interacoes_encontro=df_enc,
+            df_indicadores=self.df_ind,
+            df_custos=self.df_custos,
+        )
+
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+        self.addCleanup(pythoncom.CoUninitialize)
+        excel = win32.DispatchEx("Excel.Application")
+        livro = None
+        try:
+            excel.DisplayAlerts = False
+            livro = excel.Workbooks.Open(str(saida_dezena))
+            ws = livro.Worksheets("Interações por encontro")
+            esperados = {
+                "E": ["2 de 30", "10 de 30"],
+                "F": ["2 de 15", "10 de 20"],
+                "G": ["2 de 15", "10 de 20"],
+            }
+            for col, textos_crescentes in esperados.items():
+                chave = ws.Range(f"{col}2:{col}3")
+                ordenacao = ws.AutoFilter.Sort
+                ordenacao.SortFields.Clear()
+                ordenacao.SortFields.Add(chave, 0, 1)  # xlAscending
+                ordenacao.Header = 1
+                ordenacao.Apply()
+                self.assertEqual([int(r[0]) for r in chave.Value2], [2, 10])
+                self.assertEqual([ws.Range(f"{col}2").Text, ws.Range(f"{col}3").Text], textos_crescentes)
+
+                ordenacao.SortFields.Clear()
+                ordenacao.SortFields.Add(chave, 0, 2)  # xlDescending
+                ordenacao.Header = 1
+                ordenacao.Apply()
+                self.assertEqual([int(r[0]) for r in chave.Value2], [10, 2])
+                self.assertEqual([ws.Range(f"{col}2").Text, ws.Range(f"{col}3").Text], list(reversed(textos_crescentes)))
+        finally:
+            if livro is not None:
+                livro.Close(SaveChanges=False)
+            excel.Quit()
 
     def test_formulas_indicadores_e_custos(self):
         ws_ind = self.wb["Indicadores"]
@@ -224,7 +504,7 @@ class TestFormulasCompletas(unittest.TestCase):
         fmt_ind = {str(ws_ind.cell(row=r, column=1).value): ws_ind.cell(row=r, column=2).number_format for r in range(2, ws_ind.max_row + 1)}
 
         # Tempo médio de participação com fórmula AVERAGEIF em Certificação
-        self.assertEqual(mapa_ind["Tempo médio de participação"], '=IFERROR(AVERAGEIF(\'Certificação\'!E:E, ">0"), 0)')
+        self.assertEqual(mapa_ind["Tempo médio de participação"], '=IFERROR(AVERAGEIF(\'Certificação\'!F:F, ">0"), 0)')
         self.assertEqual(fmt_ind["Tempo médio de participação"], "[h]:mm:ss")
         # Carga horária realizada vinculada dinamicamente à soma de CH Realizada em Interações por encontro
         self.assertEqual(mapa_ind["Carga horária realizada"], "=SUM('Interações por encontro'!C:C)")
@@ -284,6 +564,7 @@ class TestFormulasCompletas(unittest.TestCase):
             "Apto por Presença": ["APTO"],
             "Apto em Ambos": ["APTO"],
         })
+        rel_30h["ID"] = [1]
         df_pres = criar_aba_presencas(rel_30h, quantidade_encontros=4)
         df_cert = organizar_colunas(rel_30h, quantidade_encontros=4)
         lista_int = [
@@ -318,8 +599,8 @@ class TestFormulasCompletas(unittest.TestCase):
         wb_f = openpyxl.load_workbook(saida_30h, data_only=False)
         wb_v = openpyxl.load_workbook(saida_30h, data_only=True)
         try:
-            self.assertEqual(wb_f["Presenças"]["B2"].number_format, "[h]:mm:ss")
-            self.assertEqual(wb_f["Certificação"]["E2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Presenças"]["C2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_f["Certificação"]["F2"].number_format, "[h]:mm:ss")
             self.assertEqual(wb_f["Interações por encontro"]["C2"].number_format, "[h]:mm:ss")
             self.assertEqual(wb_f["Interações por encontro"]["D2"].number_format, "[h]:mm:ss")
             self.assertEqual(wb_f["Indicadores"]["B5"].number_format, "[h]:mm:ss")

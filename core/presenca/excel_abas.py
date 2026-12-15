@@ -1,12 +1,15 @@
 """Formatação específica e injeção de fórmulas dinâmicas por aba no workbook OpenPyXL."""
 
 import math
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Border, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.filters import FilterColumn
 
+from core.presenca.abas_participacao import ID_PARTICIPANTE
 from core.presenca.excel_helpers import (
     alinhamento_central,
     alinhamento_esquerda,
@@ -22,6 +25,14 @@ from core.presenca.excel_helpers import (
 from core.presenca.tempo_texto import tempo_em_segundos
 
 
+def _inicio_encontros_presencas(ws_pres) -> int:
+    """Retorna a coluna inicial (base 1) dos pares Encontro/Comparecimento na aba 'Presenças'."""
+    for col_idx in range(1, min(ws_pres.max_column, 3) + 1):
+        if str(ws_pres.cell(row=1, column=col_idx).value or "").strip() == "Nome":
+            return col_idx + 1
+    return 3 if str(ws_pres.cell(row=1, column=1).value or "").strip() == ID_PARTICIPANTE else 2
+
+
 def _obter_colunas_encontros_presencas(workbook) -> Tuple[List[str], List[str]]:
     """Mapeia colunas de duração e comparecimento da aba 'Presenças'."""
     cols_dur: List[str] = []
@@ -30,14 +41,27 @@ def _obter_colunas_encontros_presencas(workbook) -> Tuple[List[str], List[str]]:
         return cols_dur, cols_comp
 
     ws_pres = workbook["Presenças"]
-    num_enc = (ws_pres.max_column - 1) // 2
+    inicio = _inicio_encontros_presencas(ws_pres)
+    num_enc = (ws_pres.max_column - inicio + 1) // 2
     for idx in range(1, num_enc + 1):
-        col_dur_idx = 2 * idx
-        col_comp_idx = 2 * idx + 1
+        col_dur_idx = inicio + 2 * (idx - 1)
+        col_comp_idx = col_dur_idx + 1
         if col_comp_idx <= ws_pres.max_column:
             cols_dur.append(get_column_letter(col_dur_idx))
             cols_comp.append(get_column_letter(col_comp_idx))
     return cols_dur, cols_comp
+
+
+def _referencia_por_id(destino, origem, primeira: str, ultima: str) -> str:
+    """INDEX devolve a linha inteira do intervalo quando a coluna é zero."""
+    id_local = encontrar_coluna(listar_cabecalhos(destino), exatos=(ID_PARTICIPANTE,))
+    id_origem = encontrar_coluna(listar_cabecalhos(origem), exatos=(ID_PARTICIPANTE,))
+    if not id_local or not id_origem:
+        raise ValueError(f"Falta {ID_PARTICIPANTE} em {destino.title} ou {origem.title}.")
+    fim = origem.max_row
+    ids = f"'{origem.title}'!${id_origem}$2:${id_origem}${fim}"
+    dados = f"'{origem.title}'!${primeira}$2:${ultima}${fim}"
+    return f"INDEX({dados},MATCH(${id_local}{{linha}},{ids},0),0)"
 
 
 def _injetar_formulas_linha_certificacao(
@@ -45,9 +69,9 @@ def _injetar_formulas_linha_certificacao(
     num_linha: int,
     cols: Dict[str, Optional[str]],
     refs: Dict[str, int],
+    col_inicio: Optional[str],
     col_fim: Optional[str],
-    has_dur: bool,
-    has_comp: bool,
+    linha_presencas: str,
     mapa_cacheados: Optional[Dict[str, Dict[str, Any]]],
 ) -> None:
     """Injeta as fórmulas de uma linha de participante na aba 'Certificação'."""
@@ -55,10 +79,10 @@ def _injetar_formulas_linha_certificacao(
     col_apto_ch, col_apto_pres, col_apto_ambos = cols["apto_ch"], cols["apto_pres"], cols["apto_ambos"]
 
     especs = [
-        (col_pres, bool(has_comp and col_fim),
-         f'=COUNTIFS(\'Presenças\'!B{num_linha}:{col_fim}{num_linha}, "?*", \'Presenças\'!B{num_linha}:{col_fim}{num_linha}, "<>Ausente")', "0"),
-        (col_ch, bool(has_dur and col_fim),
-         f"=SUMIF('Presenças'!$B$1:${col_fim}$1, \"Encontro*\", 'Presenças'!B{num_linha}:{col_fim}{num_linha})", "[h]:mm:ss"),
+        (col_pres, bool(linha_presencas),
+         f'=COUNTIFS({linha_presencas}, "?*", {linha_presencas}, "<>Ausente")', "0"),
+        (col_ch, bool(linha_presencas and col_inicio and col_fim),
+         f"=SUMIF('Presenças'!${col_inicio}$1:${col_fim}$1, \"Encontro*\", {linha_presencas})", "[h]:mm:ss"),
         (col_pct_ch, bool(col_ch),
          f"=IF('Informações do Curso'!$B${refs['ch_info']}>0, ({col_ch}{num_linha}*24)/'Informações do Curso'!$B${refs['ch_info']}, 0)", "0.0%"),
         (col_apto_ch, bool(col_pct_ch),
@@ -71,6 +95,37 @@ def _injetar_formulas_linha_certificacao(
     for col_dest, condicao, formula, fmt in especs:
         if col_dest and condicao:
             atribuir_formula_com_cache(planilha, planilha[f"{col_dest}{num_linha}"], formula, mapa_cacheados, number_format=fmt, centralizar=True)
+
+
+def _paridade_visivel(inicio: int) -> str:
+    """A primeira linha visível usa a cor par, inclusive após aplicar filtros."""
+    return f"MOD(SUBTOTAL(103,$A${inicio}:$A{inicio})+1,2)"
+
+
+def _habilitar_ordenacao(planilha, ajustar_largura: bool = True) -> None:
+    """Configura AutoFilter incluindo o ID e aplica faixas visíveis após as regras de situação."""
+    fim = get_column_letter(planilha.max_column)
+    planilha.auto_filter.ref = f"A1:{fim}{planilha.max_row}"
+    if ajustar_largura:
+        for celula in planilha[1]:
+            if celula.coordinate in planilha.merged_cells:
+                continue
+            if celula.value:
+                coluna = planilha.column_dimensions[celula.column_letter]
+                coluna.width = max(coluna.width or 0, len(str(celula.value)) + 6)
+
+    inicio = 2
+    if inicio > planilha.max_row:
+        return
+    faixa = f"A{inicio}:{fim}{planilha.max_row}"
+    for paridade, cor in enumerate(("F2F2F2", "FFFFFF")):
+        planilha.conditional_formatting.add(
+            faixa,
+            FormulaRule(
+                formula=[f"{_paridade_visivel(inicio)}={paridade}"],
+                fill=PatternFill(fill_type="solid", fgColor=cor, bgColor=cor),
+            ),
+        )
 
 
 def _aplicar_formatacao_condicional_aptidao(
@@ -94,7 +149,7 @@ def _aplicar_formatacao_condicional_aptidao(
             planilha.conditional_formatting.add(
                 faixa,
                 FormulaRule(
-                    formula=[f'AND(TRIM({col_inicio}2)="{valor}",MOD(ROW(),2)={paridade})'],
+                    formula=[f'AND(TRIM({col_inicio}2)="{valor}",{_paridade_visivel(2)}={paridade})'],
                     font=fonte,
                     fill=PatternFill(fill_type="solid", fgColor=fundo, bgColor=fundo),
                     stopIfTrue=True,
@@ -131,17 +186,19 @@ def formatar_aba_certificacao(planilha, estilos, workbook=None, mapa_cacheados=N
     }
 
     cols_dur_pres, cols_comp_pres = _obter_colunas_encontros_presencas(workbook)
+    col_inicio = cols_dur_pres[0] if cols_dur_pres else None
     col_fim = cols_comp_pres[-1] if cols_comp_pres else (cols_dur_pres[-1] if cols_dur_pres else None)
 
+    referencia = _referencia_por_id(planilha, workbook["Presenças"], col_inicio, col_fim) if (col_inicio and col_fim) else ""
     for num_linha in range(2, planilha.max_row + 1):
         _injetar_formulas_linha_certificacao(
             planilha=planilha,
             num_linha=num_linha,
             cols=cols,
             refs=refs,
+            col_inicio=col_inicio,
             col_fim=col_fim,
-            has_dur=bool(cols_dur_pres),
-            has_comp=bool(cols_comp_pres),
+            linha_presencas=referencia.format(linha=num_linha),
             mapa_cacheados=mapa_cacheados,
         )
 
@@ -152,6 +209,7 @@ def formatar_aba_certificacao(planilha, estilos, workbook=None, mapa_cacheados=N
         cols["apto_ambos"],
         estilos,
     )
+    _habilitar_ordenacao(planilha)
     aplicar_borda_externa_tabela(planilha)
 
 
@@ -171,14 +229,16 @@ def formatar_aba_interacoes_participante(planilha, estilos, workbook=None, mapa_
     col_mic = encontrar_coluna(cabs, exatos=("Microfone", "Presenças com microfone"))
     col_pct_mic = encontrar_coluna(cabs, exatos=("% Microfone", "Percentual Microfone"))
 
-    col_pres_cert = "D"
+    referencia = ""
     if "Certificação" in workbook.sheetnames:
-        cabs_cert = listar_cabecalhos(workbook["Certificação"])
-        col_pres_cert = encontrar_coluna(cabs_cert, exatos=("Presenças",), default="D", primeiro=True) or "D"
+        cert = workbook["Certificação"]
+        col_pres_cert = encontrar_coluna(listar_cabecalhos(cert), exatos=("Presenças",))
+        if col_pres_cert and encontrar_coluna(cabs, exatos=(ID_PARTICIPANTE,)):
+            referencia = _referencia_por_id(planilha, cert, col_pres_cert, col_pres_cert)
 
     for num_linha in range(2, planilha.max_row + 1):
         especs = [
-            (col_pres, True, f"='Certificação'!{col_pres_cert}{num_linha}", "0"),
+            (col_pres, bool(referencia), "=" + referencia.format(linha=num_linha), "0"),
             (col_pct_cam, bool(col_cam and col_pres), f"=IF({col_pres}{num_linha}>0, {col_cam}{num_linha}/{col_pres}{num_linha}, 0)", "0.0%"),
             (col_pct_mic, bool(col_mic and col_pres), f"=IF({col_pres}{num_linha}>0, {col_mic}{num_linha}/{col_pres}{num_linha}, 0)", "0.0%"),
         ]
@@ -186,14 +246,42 @@ def formatar_aba_interacoes_participante(planilha, estilos, workbook=None, mapa_
             if col_dest and cond:
                 atribuir_formula_com_cache(planilha, planilha[f"{col_dest}{num_linha}"], formula, mapa_cacheados, number_format=fmt, centralizar=True)
 
+    _habilitar_ordenacao(planilha)
     aplicar_borda_externa_tabela(planilha)
+
+
+def _extrair_contagem_de_total(valor: Any) -> Optional[Tuple[int, int]]:
+    """Extrai (quantidade, total) de textos no formato 'X de Y'."""
+    if valor is None:
+        return None
+    correspondencia = re.fullmatch(r"\s*(\d+)\s+de\s+(\d+)\s*", str(valor))
+    if not correspondencia:
+        return None
+    return int(correspondencia.group(1)), int(correspondencia.group(2))
+
+
+def _aplicar_formato_contagem(celula, total_fallback: Optional[int] = None) -> Optional[int]:
+    """Converte 'X de Y' em número inteiro mantendo ' de Y' visível para ordenação."""
+    par = _extrair_contagem_de_total(celula.value)
+    if par is not None:
+        qtd, total = par
+        celula.value = qtd
+        celula.number_format = f'0" de {total}"'
+        celula.alignment = alinhamento_central()
+        return total
+    if isinstance(celula.value, (int, float)) and not isinstance(celula.value, bool):
+        celula.number_format = f'0" de {total_fallback}"' if total_fallback is not None else "0"
+        celula.alignment = alinhamento_central()
+        return total_fallback
+    return total_fallback
 
 
 def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cacheados=None):
     """
     Aplica formatação específica e refinada para a aba 'Interações por encontro',
-    convertendo 'CH Realizada' para tempo nativo [h]:mm:ss e injetando fórmulas
-    dinâmicas para 'Tempo Médio' e 'Presentes' (formato 'x de y').
+    convertendo 'CH Realizada' para tempo nativo [h]:mm:ss, injetando fórmulas
+    dinâmicas para 'Tempo Médio' e 'Presentes', e armazenando quantidades numéricas
+    com sufixo ' de Y' visível para ordenação correta no Excel.
     """
     if workbook is None:
         aplicar_borda_externa_tabela(planilha)
@@ -203,14 +291,34 @@ def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cach
     col_ch = encontrar_coluna(cabs, exatos=("CH Realizada", "CH realizada"))
     col_tm = encontrar_coluna(cabs, exatos=("Tempo Médio", "Tempo médio"))
     col_presentes = encontrar_coluna(cabs, exatos=("Presentes",))
+    col_camera = encontrar_coluna(cabs, exatos=("Ligou a câmera",))
+    col_microfone = encontrar_coluna(cabs, exatos=("Ligou o microfone",))
 
-    mapa_ind = mapear_linhas_por_rotulo(workbook["Indicadores"]) if "Indicadores" in workbook.sheetnames else {}
-    r_conv = mapa_ind.get("Convidados a participar", 2)
+    total_convocados_wb = None
+    if "Certificação" in workbook.sheetnames:
+        total_convocados_wb = max(0, workbook["Certificação"].max_row - 1)
+    elif "Indicadores" in workbook.sheetnames:
+        mapa_ind = mapear_linhas_por_rotulo(workbook["Indicadores"])
+        r_conv = mapa_ind.get("Convidados a participar")
+        if r_conv:
+            val_ind = (
+                (mapa_cacheados or {}).get("Indicadores", {}).get(f"B{r_conv}")
+                or workbook["Indicadores"][f"B{r_conv}"].value
+            )
+            if isinstance(val_ind, (int, float)) and not isinstance(val_ind, bool):
+                total_convocados_wb = int(val_ind)
+
+    col_id = encontrar_coluna(cabs, exatos=("ID",))
+    cols_dur, colunas_status = _obter_colunas_encontros_presencas(workbook)
+    dados = ""
+    if col_id and cols_dur and colunas_status:
+        dados = f"'Presenças'!${cols_dur[0]}$2:${colunas_status[-1]}${workbook['Presenças'].max_row}"
 
     for num_linha in range(2, planilha.max_row + 1):
-        idx_encontro = num_linha - 1
-        col_dur_letter = get_column_letter(2 * idx_encontro)
-        col_comp_letter = get_column_letter(2 * idx_encontro + 1)
+        # O par de colunas de cada encontro é determinado pelo ID, não pela linha.
+        indice = f"2*${col_id}{num_linha}" if col_id else ""
+        duracoes = f"INDEX({dados},0,{indice}-1)" if dados and indice else ""
+        status = f"INDEX({dados},0,{indice})" if dados and indice else ""
 
         if col_ch:
             cel_ch = planilha[f"{col_ch}{num_linha}"]
@@ -218,25 +326,32 @@ def formatar_aba_interacoes_encontro(planilha, estilos, workbook=None, mapa_cach
                 cel_ch.value = tempo_em_segundos(cel_ch.value) / 86400.0
             cel_ch.number_format = "[h]:mm:ss"
             cel_ch.alignment = alinhamento_central()
-        if col_tm:
+        if col_tm and duracoes:
             atribuir_formula_com_cache(
                 planilha,
                 planilha[f"{col_tm}{num_linha}"],
-                f"=IFERROR(AVERAGEIF('Presenças'!{col_dur_letter}:{col_dur_letter}, \">0\"), 0)",
+                f'=IFERROR(AVERAGEIF({duracoes}, ">0"), 0)',
                 mapa_cacheados,
                 number_format="[h]:mm:ss",
                 centralizar=True,
             )
         if col_presentes:
-            atribuir_formula_com_cache(
-                planilha,
-                planilha[f"{col_presentes}{num_linha}"],
-                f"=COUNTIFS('Presenças'!{col_comp_letter}:{col_comp_letter}, \"<>Ausente\", "
-                f"'Presenças'!{col_comp_letter}:{col_comp_letter}, \"<>\") & \" de \" & Indicadores!$B${r_conv}",
-                mapa_cacheados,
-                centralizar=True,
-            )
+            cel_pres = planilha[f"{col_presentes}{num_linha}"]
+            total_conv = _aplicar_formato_contagem(cel_pres, total_fallback=total_convocados_wb)
+            if status:
+                atribuir_formula_com_cache(
+                    planilha,
+                    cel_pres,
+                    f'=COUNTIFS({status}, "<>Ausente", {status}, "<>")',
+                    mapa_cacheados,
+                    number_format=f'0" de {total_conv}"' if total_conv is not None else "0",
+                    centralizar=True,
+                )
+        for col_contagem in (col_camera, col_microfone):
+            if col_contagem:
+                _aplicar_formato_contagem(planilha[f"{col_contagem}{num_linha}"])
 
+    _habilitar_ordenacao(planilha)
     aplicar_borda_externa_tabela(planilha)
 
 
@@ -517,10 +632,12 @@ def _mesclar_cabecalhos_presencas(
     num_encontros: int,
     datas_encontros: Optional[List[str]],
     estilos: Dict[str, Any],
+    inicio_encontros: int = 2,
 ) -> None:
     """Mescla cabeçalhos 'Encontro n — data' e aplica estilo da linha 1 na aba 'Presenças'."""
     for idx in range(1, num_encontros + 1):
-        col_inicio, col_fim = 2 * idx, 2 * idx + 1
+        col_inicio = inicio_encontros + 2 * (idx - 1)
+        col_fim = col_inicio + 1
         if col_fim > planilha.max_column:
             break
         data_str = str(datas_encontros[idx - 1] or "").strip() if datas_encontros and idx - 1 < len(datas_encontros) else ""
@@ -541,17 +658,24 @@ def _mesclar_cabecalhos_presencas(
         cel.alignment = alinh_centro
 
 
-def _estilizar_linhas_presencas(planilha, num_encontros: int, estilos: Dict[str, Any]) -> None:
+def _estilizar_linhas_presencas(
+    planilha,
+    num_encontros: int,
+    estilos: Dict[str, Any],
+    inicio_encontros: int = 2,
+) -> None:
     """Aplica zebra, formato [h]:mm:ss e destaque condicional por comparecimento na aba 'Presenças'."""
     alinh_esq = alinhamento_esquerda()
     alinh_centro = alinhamento_central()
     fonte_normal = Font(name="Calibri", size=11, color="000000")
     ultima_linha = planilha.max_row
     for idx in range(1, num_encontros + 1):
-        if ultima_linha < 2 or 2 * idx + 1 > planilha.max_column:
+        col_dur_idx = inicio_encontros + 2 * (idx - 1)
+        col_comp_idx = col_dur_idx + 1
+        if ultima_linha < 2 or col_comp_idx > planilha.max_column:
             continue
-        duracao = get_column_letter(2 * idx)
-        status = get_column_letter(2 * idx + 1)
+        duracao = get_column_letter(col_dur_idx)
+        status = get_column_letter(col_comp_idx)
         faixa = f"{duracao}2:{status}{ultima_linha}"
         for valor, texto, fundo_par, fundo_impar in (
             ("Presente", "168821", "DCF5E3", "F0FDF4"),
@@ -563,22 +687,24 @@ def _estilizar_linhas_presencas(planilha, num_encontros: int, estilos: Dict[str,
                 planilha.conditional_formatting.add(
                     faixa,
                     FormulaRule(
-                        formula=[f'AND(TRIM(${status}2)="{valor}",MOD(ROW(),2)={paridade})'],
+                        formula=[f'AND(TRIM(${status}2)="{valor}",{_paridade_visivel(2)}={paridade})'],
                         font=fonte,
                         fill=PatternFill(fill_type="solid", fgColor=fundo, bgColor=fundo),
                         stopIfTrue=True,
                     ),
                 )
 
+    col_nome = inicio_encontros - 1
     for num_linha in range(2, planilha.max_row + 1):
         cor_linha = estilos["linha_par"] if num_linha % 2 == 0 else estilos["linha_impar"]
         for col_idx in range(1, planilha.max_column + 1):
             cel = planilha.cell(row=num_linha, column=col_idx)
             cel.fill = cor_linha
-            cel.alignment = alinh_esq if col_idx == 1 else alinh_centro
+            cel.alignment = alinh_esq if col_idx == col_nome else alinh_centro
 
         for idx in range(1, num_encontros + 1):
-            col_dur, col_comp = 2 * idx, 2 * idx + 1
+            col_dur = inicio_encontros + 2 * (idx - 1)
+            col_comp = col_dur + 1
             if col_comp > planilha.max_column:
                 continue
             cel_dur = planilha.cell(row=num_linha, column=col_dur)
@@ -592,16 +718,22 @@ def _estilizar_linhas_presencas(planilha, num_encontros: int, estilos: Dict[str,
             cel_dur.font = fonte_normal
 
 
-def _ajustar_larguras_presencas(planilha, num_encontros: int) -> None:
+def _ajustar_larguras_presencas(planilha, num_encontros: int, inicio_encontros: int = 2) -> None:
     """Ajusta larguras das colunas da aba 'Presenças' considerando os títulos mesclados."""
-    maior_nome = max((len(str(c.value)) for c in planilha["A"] if c.value is not None), default=0)
-    planilha.column_dimensions["A"].width = min(max(maior_nome + 3, 12), 50)
+    if inicio_encontros > 2:
+        maior_id = max((len(str(c.value)) for c in planilha["A"] if c.value is not None), default=2)
+        planilha.column_dimensions["A"].width = max(maior_id + 3, 6)
+
+    col_nome_letra = get_column_letter(inicio_encontros - 1)
+    maior_nome = max((len(str(c.value)) for c in planilha[col_nome_letra] if c.value is not None), default=0)
+    planilha.column_dimensions[col_nome_letra].width = min(max(maior_nome + 3, 12), 50)
 
     def _tam_dur(val) -> int:
         return 8 if isinstance(val, (int, float)) else len(str(val or ""))
 
     for idx in range(1, num_encontros + 1):
-        col_dur, col_comp = 2 * idx, 2 * idx + 1
+        col_dur = inicio_encontros + 2 * (idx - 1)
+        col_comp = col_dur + 1
         if col_comp > planilha.max_column:
             break
         titulo = str(planilha.cell(row=1, column=col_dur).value or "")
@@ -626,20 +758,27 @@ def formatar_aba_presencas(
 ):
     """
     Aplica formatação específica e refinada para a aba 'Presenças':
-    - Mescla os títulos 'Encontro n' e 'Comparecimento n' em um título único por encontro contendo ID e data.
+    - Mescla os títulos 'Encontro n' e 'Comparecimento n' em um título único por encontro contendo data.
+    - Mantém setas de ordenação/filtro apenas nas colunas iniciais (ID e Nome).
     - Centraliza as colunas de duração e comparecimento e destaca ausências/justificativas.
     - Converte durações em tempo nativo do Excel ('[h]:mm:ss') e ajusta larguras.
     """
     if datas_encontros is None:
         datas_encontros = _extrair_datas_encontros_workbook(workbook)
 
-    num_encontros = (planilha.max_column - 1) // 2
+    inicio_encontros = _inicio_encontros_presencas(planilha)
+    num_encontros = (planilha.max_column - inicio_encontros + 1) // 2
     if num_encontros < 1:
         return
 
-    _mesclar_cabecalhos_presencas(planilha, num_encontros, datas_encontros, estilos)
-    _estilizar_linhas_presencas(planilha, num_encontros, estilos)
-    _ajustar_larguras_presencas(planilha, num_encontros)
+    _mesclar_cabecalhos_presencas(planilha, num_encontros, datas_encontros, estilos, inicio_encontros=inicio_encontros)
+    planilha.auto_filter.filterColumn.clear()
+    for col_idx in range(inicio_encontros, inicio_encontros + 2 * num_encontros):
+        # colId começa em zero. Apenas ID e Nome exibem seta de filtro/ordenação.
+        planilha.auto_filter.filterColumn.append(FilterColumn(colId=col_idx - 1, hiddenButton=True, showButton=False))
+    _estilizar_linhas_presencas(planilha, num_encontros, estilos, inicio_encontros=inicio_encontros)
+    _ajustar_larguras_presencas(planilha, num_encontros, inicio_encontros=inicio_encontros)
+    _habilitar_ordenacao(planilha)
     aplicar_borda_externa_tabela(planilha)
 
 
@@ -693,7 +832,7 @@ def formatar_aba_participantes_palestra(planilha, estilos, workbook=None, mapa_c
                 planilha.conditional_formatting.add(
                     faixa,
                     FormulaRule(
-                        formula=[f'AND(TRIM(${col_status}2)="{valor}",MOD(ROW(),2)={paridade})'],
+                        formula=[f'AND(TRIM(${col_status}2)="{valor}",{_paridade_visivel(2)}={paridade})'],
                         font=fonte,
                         fill=PatternFill(fill_type="solid", fgColor=fundo, bgColor=fundo),
                         stopIfTrue=True,
@@ -707,13 +846,14 @@ def formatar_aba_participantes_palestra(planilha, estilos, workbook=None, mapa_c
             planilha.conditional_formatting.add(
                 faixa_conv,
                 FormulaRule(
-                    formula=[f'AND(TRIM(${col_conv}2)="Não",MOD(ROW(),2)={paridade})'],
+                    formula=[f'AND(TRIM(${col_conv}2)="Não",{_paridade_visivel(2)}={paridade})'],
                     font=fonte_nao_conv,
                     fill=PatternFill(fill_type="solid", fgColor=fundo, bgColor=fundo),
                     stopIfTrue=True,
                 ),
             )
 
+    _habilitar_ordenacao(planilha, ajustar_largura=False)
     aplicar_borda_externa_tabela(planilha)
 
 
@@ -828,7 +968,7 @@ def formatar_aba_uorg_palestra(planilha, estilos, workbook=None, mapa_cacheados=
             cel = planilha.cell(row=num_linha, column=col_idx)
             cel.fill = cor_fundo
             cel.border = sem_borda
-            cel.alignment = alinhamento_esquerda() if col_idx == 1 else alinhamento_central()
+            cel.alignment = alinhamento_esquerda() if get_column_letter(col_idx) == col_uorg_dest else alinhamento_central()
 
         if workbook is not None and "Participantes" in workbook.sheetnames:
             atribuir_formula_com_cache(
@@ -849,6 +989,7 @@ def formatar_aba_uorg_palestra(planilha, estilos, workbook=None, mapa_cacheados=
                     centralizar=True,
                 )
 
+    _habilitar_ordenacao(planilha)
     aplicar_borda_externa_tabela(planilha)
 
 

@@ -1,6 +1,5 @@
 """Construção dos DataFrames de presenças, certificação e interações (participante/encontro)."""
 
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -21,14 +20,15 @@ from core.presenca.tempo_texto import (
 
 
 UORG_EXTERNO = "Externo"
+ID_PARTICIPANTE = "ID"
 
 
 def criar_aba_presencas(relatorio: pd.DataFrame, quantidade_encontros: int) -> pd.DataFrame:
     """
     Cria DataFrame para a aba 'Presenças'.
-    Contém apenas a coluna 'Nome' e as colunas 'Encontro n' e 'Comparecimento n'.
+    Mantém o ID técnico e o nome no início seguidos dos pares duração/comparecimento.
     """
-    colunas_presencas = ["Nome"]
+    colunas_presencas = [ID_PARTICIPANTE, "Nome"]
     for num in range(1, quantidade_encontros + 1):
         col_encontro = f"Encontro {num}"
         col_comp = f"Comparecimento {num}"
@@ -46,7 +46,7 @@ def organizar_colunas(relatorio: pd.DataFrame, quantidade_encontros: int = 0) ->
     Ordena as colunas da aba principal 'Certificação' de forma limpa e objetiva.
     Remove as colunas 'Encontro n' e 'Comparecimento n' (que agora ficam na aba 'Presenças').
     """
-    colunas_principais = ["Nome", "UORG", "Email"]
+    colunas_principais = [ID_PARTICIPANTE, "Nome", "UORG", "Email"]
     colunas_finais = [
         "Presenças",
         "CH Total",
@@ -82,6 +82,8 @@ def criar_aba_interacoes_participante(
 
     # Base de participantes a partir do relatório consolidado
     df_base = relatorio[[col_nome]].copy()
+    if ID_PARTICIPANTE in relatorio:
+        df_base[ID_PARTICIPANTE] = relatorio[ID_PARTICIPANTE]
     if col_email:
         df_base["Email"] = relatorio[col_email]
 
@@ -149,7 +151,10 @@ def criar_aba_interacoes_participante(
             cobertura_cam = 0.0
             cobertura_mic = 0.0
 
-        dados_participantes.append({
+        registro = {}
+        if ID_PARTICIPANTE in part:
+            registro[ID_PARTICIPANTE] = part[ID_PARTICIPANTE]
+        registro.update({
             "Participante": nome,
             "Qtd Presenças": qtd_presencas,
             "Câmera": presencas_com_camera,
@@ -159,12 +164,14 @@ def criar_aba_interacoes_participante(
             "Mãos levantadas": total_maos,
             "Total Reações": total_reacoes,
         })
+        dados_participantes.append(registro)
 
     df_aba1 = pd.DataFrame(dados_participantes)
     if "Participante" in df_aba1.columns:
         df_aba1 = df_aba1.sort_values(
             by="Participante",
             ascending=True,
+            kind="stable",
             key=lambda col: col.astype(str).str.strip().str.lower()
         ).reset_index(drop=True)
     return df_aba1
@@ -298,18 +305,7 @@ def criar_aba_interacoes_encontro(
             "Reações": reacoes_count,
         })
 
-    def _parse_data_para_sort(d_str: str) -> datetime:
-        if not d_str:
-            return datetime(9999, 12, 31)
-        try:
-            return datetime.strptime(d_str, "%d/%m/%Y")
-        except Exception:
-            return datetime(9999, 12, 31)
-
-    linhas.sort(key=lambda r: _parse_data_para_sort(r.get("Data", "")))
-    for idx_novo, r in enumerate(linhas, start=1):
-        r["ID"] = idx_novo
-
+    # A ordem de entrada já define os pares de colunas da aba Presenças.
     return pd.DataFrame(linhas)
 
 
@@ -538,8 +534,10 @@ def criar_aba_participantes_palestra(
         df_part = df_part.sort_values(
             by="Nome",
             ascending=True,
+            kind="stable",
             key=lambda col: col.astype(str).str.strip().str.lower(),
         ).reset_index(drop=True)
+    df_part.insert(0, ID_PARTICIPANTE, range(1, len(df_part) + 1))
     return df_part
 
 
@@ -548,7 +546,7 @@ def criar_aba_uorg_palestra(df_participantes: pd.DataFrame) -> pd.DataFrame:
     Constrói o ranking da aba 'Participação por UORG' considerando apenas
     participantes presentes dentro do tempo mínimo (Status == 'Presente').
     """
-    colunas = ["UORG", "Participantes totais", "% do Total"]
+    colunas = [ID_PARTICIPANTE, "UORG", "Participantes totais", "% do Total"]
     if df_participantes is None or df_participantes.empty or "Status" not in df_participantes.columns:
         return pd.DataFrame(columns=colunas)
 
@@ -567,5 +565,7 @@ def criar_aba_uorg_palestra(df_participantes: pd.DataFrame) -> pd.DataFrame:
     contagem = contagem.sort_values(
         by=["Participantes totais", "UORG"],
         ascending=[False, True],
+        kind="stable",
     ).reset_index(drop=True)
+    contagem.insert(0, ID_PARTICIPANTE, range(1, len(contagem) + 1))
     return contagem[colunas]

@@ -24,6 +24,7 @@ from core.presenca.abas_indicadores import (
     criar_aba_informacoes_palestra,
 )
 from core.presenca.abas_participacao import (
+    ID_PARTICIPANTE,
     criar_aba_interacoes_encontro,
     criar_aba_interacoes_participante,
     criar_aba_participantes_palestra,
@@ -60,7 +61,6 @@ from core.presenca.teams_presenca_io import (
 from core.presenca.tempo_texto import (
     filtrar_emails_ignorados,
     normalizar_email,
-    normalizar_texto,
     segundos_em_formato_digital,
     segundos_em_formato_hh_mm_ss,
     segundos_em_tempo,
@@ -90,6 +90,8 @@ def _resolver_janela_encontro(
 
 def _formatar_duracao_celula_matriz(val_dur: Any) -> str:
     """Converte o valor bruto da célula de duração da aba 'Presenças' para 'HH:MM:SS'."""
+    if pd.isna(val_dur):
+        return "00:00:00"
     if isinstance(val_dur, (int, float)):
         return segundos_em_formato_hh_mm_ss(int(round(float(val_dur) * 86400)))
     if isinstance(val_dur, time):
@@ -99,10 +101,10 @@ def _formatar_duracao_celula_matriz(val_dur: Any) -> str:
     return str(val_dur or "00:00:00")
 
 
-def _ler_aba_presencas_matriz(wb) -> Tuple[List[str], Dict[str, List[Dict[str, str]]]]:
+def _ler_aba_presencas_matriz(wb) -> Tuple[List[str], Dict[int, List[Dict[str, str]]]]:
     """Extrai os títulos de encontros e presenças por participante da aba 'Presenças'."""
     titulos_encontros: List[str] = []
-    mapa_presencas: Dict[str, List[Dict[str, str]]] = {}
+    mapa_presencas: Dict[int, List[Dict[str, str]]] = {}
     if "Presenças" not in wb.sheetnames:
         return titulos_encontros, mapa_presencas
 
@@ -111,24 +113,37 @@ def _ler_aba_presencas_matriz(wb) -> Tuple[List[str], Dict[str, List[Dict[str, s
         return titulos_encontros, mapa_presencas
 
     cab = rows[0]
-    num_enc = (len(cab) - 1) // 2
-    titulos_encontros = [str(cab[2 * idx - 1] or f"Encontro {idx}").strip() for idx in range(1, num_enc + 1)]
+    if ID_PARTICIPANTE not in cab:
+        raise ValueError("A aba Presenças não possui IDs de participante. Gere o relatório novamente.")
+    coluna_id = cab.index(ID_PARTICIPANTE)
+    coluna_nome = cab.index("Nome") if "Nome" in cab else (1 if coluna_id == 0 else 0)
+    inicio_enc = max(coluna_id, coluna_nome) + 1
+    num_enc = (len(cab) - inicio_enc) // 2
+    titulos_encontros = [
+        str(cab[inicio_enc + 2 * (idx - 1)] or f"Encontro {idx}").strip()
+        for idx in range(1, num_enc + 1)
+    ]
 
     for row in rows[1:]:
-        nome = str(row[0] or "").strip()
+        nome = str(row[coluna_nome] or "").strip()
         if not nome:
             continue
         itens = []
         for idx in range(1, num_enc + 1):
-            val_dur = row[2 * idx - 1] if 2 * idx - 1 < len(row) else ""
-            val_comp = row[2 * idx] if 2 * idx < len(row) else "Ausente"
+            idx_dur = inicio_enc + 2 * (idx - 1)
+            idx_comp = idx_dur + 1
+            val_dur = row[idx_dur] if idx_dur < len(row) else ""
+            val_comp = row[idx_comp] if idx_comp < len(row) else "Ausente"
             itens.append({
                 "numero": idx,
                 "titulo": titulos_encontros[idx - 1],
                 "duracao": _formatar_duracao_celula_matriz(val_dur),
                 "status": str(val_comp or "Ausente").strip(),
             })
-        mapa_presencas[normalizar_texto(nome)] = itens
+        chave = row[coluna_id]
+        if chave is None or chave in mapa_presencas:
+            raise ValueError("ID ausente ou duplicado em Presenças. Gere o relatório novamente.")
+        mapa_presencas[chave] = itens
 
     return titulos_encontros, mapa_presencas
 
@@ -155,6 +170,12 @@ def carregar_matriz_presencas(caminho_relatorio: Path) -> Dict[str, Any]:
     finally:
         wb.close()
 
+    if mapa_presencas and (
+        ID_PARTICIPANTE not in df_cert
+        or not df_cert[ID_PARTICIPANTE].is_unique
+        or set(df_cert[ID_PARTICIPANTE]) != set(mapa_presencas)
+    ):
+        raise ValueError("Os IDs de Certificação e Presenças não coincidem. Gere o relatório novamente.")
     linhas: List[Dict[str, Any]] = []
     for _, row in df_cert.iterrows():
         nome = str(row.get("Nome", "")).strip()
@@ -171,12 +192,12 @@ def carregar_matriz_presencas(caminho_relatorio: Path) -> Dict[str, Any]:
             "email": email,
             "uorg": uorg,
             "presencas": int(row.get("Presenças", 0) or 0) if pd.notna(row.get("Presenças")) else 0,
-            "ch_total": str(row.get("CH Total", "0:00:00") or "0:00:00"),
+            "ch_total": _formatar_duracao_celula_matriz(row.get("CH Total", "0:00:00")),
             "pct_ch": pct_val,
             "apto_ch": str(row.get("Apto por CH", "")).strip(),
             "apto_presenca": str(row.get("Apto por Presença", "")).strip(),
             "apto_ambos": str(row.get("Apto em Ambos", "")).strip(),
-            "encontros": mapa_presencas.get(normalizar_texto(nome), []),
+            "encontros": mapa_presencas.get(row.get(ID_PARTICIPANTE), []),
         })
 
     return {
@@ -472,6 +493,7 @@ def gerar_relatorio(
         relatorio = relatorio.sort_values(
             by="Nome",
             ascending=True,
+            kind="stable",
             key=lambda col: col.astype(str).str.strip().str.lower(),
         ).reset_index(drop=True)
     elif "Presenças" in relatorio.columns:
@@ -484,6 +506,8 @@ def gerar_relatorio(
     for resumo, dur_ef in zip(lista_resumos, duracoes_efetivas):
         resumo["duracao_realizada_segundos"] = dur_ef
 
+    # A chave acompanha o registro mesmo se cada aba for ordenada de forma diferente.
+    relatorio[ID_PARTICIPANTE] = range(1, len(relatorio) + 1)
     df_presencas = criar_aba_presencas(relatorio, quantidade_encontros)
     df_certificacao = organizar_colunas(relatorio, quantidade_encontros)
     df_interacoes_participante = criar_aba_interacoes_participante(relatorio, lista_interacoes, resultados)
@@ -519,6 +543,8 @@ def gerar_relatorio(
     nome_arquivo_seguro = sanitizar_nome_arquivo(caminho_saida_excel.stem) + caminho_saida_excel.suffix
     caminho_saida_excel = caminho_saida_excel.parent / nome_arquivo_seguro
     datas_encontros = _coletar_datas_encontros(arquivos_presenca, lista_resumos, config)
+    if not df_interacoes_encontro.empty:
+        df_interacoes_encontro["Data"] = datas_encontros
 
     _emitir_progresso(on_progress, total_etapas, total_etapas, f"Salvando planilha em {caminho_saida_excel.name}...")
     _emitir_log(on_log, "info", f"Formatando e salvando planilha em: {caminho_saida_excel.name}...")
@@ -848,22 +874,31 @@ def carregar_relatorio_palestra(caminho_relatorio: Path) -> Dict[str, Any]:
 
         if "Participação por UORG" in wb.sheetnames:
             rows_u = list(wb["Participação por UORG"].iter_rows(values_only=True))
-            for row in rows_u[1:]:
-                if not row or not row[0]:
-                    continue
-                try:
-                    qtd = int(row[1] or 0)
-                except (TypeError, ValueError):
-                    qtd = 0
-                try:
-                    pct = float(row[2] or 0.0) if len(row) > 2 else 0.0
-                except (TypeError, ValueError):
-                    pct = 0.0
-                por_uorg.append({
-                    "uorg": str(row[0]).strip(),
-                    "validos": qtd,
-                    "pct_total": pct,
-                })
+            if rows_u:
+                cab_u = [str(c or "").strip() for c in rows_u[0]]
+                mapa_u = {nome: i for i, nome in enumerate(cab_u)}
+                idx_uorg = mapa_u.get("UORG", 1 if cab_u and cab_u[0] == ID_PARTICIPANTE else 0)
+                idx_qtd = mapa_u.get(
+                    "Participantes totais",
+                    mapa_u.get("Participantes válidos", idx_uorg + 1),
+                )
+                idx_pct = mapa_u.get("% do Total", idx_qtd + 1)
+                for row in rows_u[1:]:
+                    if not row or idx_uorg >= len(row) or not row[idx_uorg]:
+                        continue
+                    try:
+                        qtd = int(row[idx_qtd] or 0) if idx_qtd < len(row) else 0
+                    except (TypeError, ValueError):
+                        qtd = 0
+                    try:
+                        pct = float(row[idx_pct] or 0.0) if idx_pct < len(row) else 0.0
+                    except (TypeError, ValueError):
+                        pct = 0.0
+                    por_uorg.append({
+                        "uorg": str(row[idx_uorg]).strip(),
+                        "validos": qtd,
+                        "pct_total": pct,
+                    })
     finally:
         wb.close()
 

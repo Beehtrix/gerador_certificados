@@ -1,6 +1,7 @@
 """Testes unitários de configuração, validação, repositório e relatório Excel de Palestras."""
 
 from datetime import datetime
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -237,11 +238,14 @@ class TestPalestrasCore(TempDirTestCase):
                     for r in range(2, ws_part_f.max_row + 1)
                 )
                 self.assertGreater(w, maior_val)
+        self.assertLessEqual(widths_part["ID"], 8.5)
         self.assertLessEqual(widths_part["Tempo"], 11.0)
         self.assertLessEqual(widths_part["% Duração"], 12.5)
         self.assertLessEqual(widths_part["Câmera"], 9.5)
         self.assertLessEqual(widths_part["Reações"], 10.5)
         self.assertLessEqual(widths_part["Mãos"], 8.0)
+        self.assertEqual(ws_part_f["A1"].value, "ID")
+        self.assertEqual([ws_part_f.cell(r, 1).value for r in range(2, 6)], [1, 2, 3, 4])
 
         # Verifica fórmulas na aba Indicadores e Custos
         ws_ind_f = wb_f["Indicadores"]
@@ -261,6 +265,18 @@ class TestPalestrasCore(TempDirTestCase):
         ws_uorg_f = wb_f["Participação por UORG"]
         for r in range(1, ws_uorg_f.max_row + 1):
             self.assertIsNone(ws_uorg_f.row_dimensions[r].height)
+
+        self.assertEqual(ws_part_f.auto_filter.ref, f"A1:L{ws_part_f.max_row}")
+        self.assertEqual(ws_uorg_f.auto_filter.ref, f"A1:D{ws_uorg_f.max_row}")
+        self.assertEqual(ws_uorg_f["A1"].value, "ID")
+        self.assertEqual([ws_uorg_f.cell(r, 1).value for r in range(2, 4)], [1, 2])
+        self.assertIsNone(wb_f["Indicadores"].auto_filter.ref)
+        self.assertIsNone(wb_f["Custos"].auto_filter.ref)
+        self.assertIsNone(wb_f["Informações da Palestra"].auto_filter.ref)
+        for aba_cf in (ws_part_f, ws_uorg_f):
+            formulas_cf = [r.formula[0] for faixa in aba_cf.conditional_formatting for r in faixa.rules]
+            for paridade in (0, 1):
+                self.assertIn(f"MOD(SUBTOTAL(103,$A$2:$A2)+1,2)={paridade}", formulas_cf)
 
         abas_sem_grade = {"Participantes", "Participação por UORG"}
         abas_com_grade = {"Indicadores", "Custos", "Informações da Palestra"}
@@ -612,10 +628,111 @@ class TestPalestrasCore(TempDirTestCase):
         self.assertEqual(dados_sem["indicadores"]["Duração realizada"], "02:00:00")
         wb_sem = openpyxl.load_workbook(res_sem["caminho_saida"], data_only=False)
         try:
-            self.assertEqual(wb_sem["Participantes"]["D2"].number_format, "[h]:mm:ss")
+            self.assertEqual(wb_sem["Participantes"]["E2"].number_format, "[h]:mm:ss")
             self.assertEqual(wb_sem["Indicadores"]["B5"].number_format, "[h]:mm:ss")
         finally:
             wb_sem.close()
+
+    @unittest.skipUnless(os.getenv("TESTAR_EXCEL_COM") == "1", "Requer Excel Desktop e TESTAR_EXCEL_COM=1")
+    def test_palestra_ordenacao_e_filtros_excel_real(self):
+        import pythoncom
+        import win32com.client as win32
+
+        raiz = self.temp_dir / "raiz_com"
+        staging = self.temp_dir / "staging_com"
+        staging.mkdir()
+
+        arq_serv = staging / "servidores.xlsx"
+        pd.DataFrame({
+            "NOME SERVIDOR": ["ALICE SILVA", "VISITANTE RAPIDO"],
+            "UORG": ["SGP", "DITEC"],
+            "EMAIL": ["alice@anm.gov.br", "rapido@anm.gov.br"],
+        }).to_excel(arq_serv, index=False)
+
+        arq_conv = staging / "convidados.csv"
+        arq_conv.write_text(
+            "Relatório\nData\nNome\n"
+            "ALICE SILVA <alice@anm.gov.br>\n"
+            "CONVIDADO EXTERNO <externo@empresa.com>\n"
+            "VISITANTE RAPIDO <rapido@anm.gov.br>\n"
+            "AUSENTE CONVIDADO <ausente@anm.gov.br>\n",
+            encoding="utf-8",
+        )
+
+        pasta_p, cfg_p = criar_palestra("Palestra COM", raiz=raiz)
+        importar_convidados(pasta_p, arq_conv)
+        csv_p = self._criar_csv_teams_palestra(staging / "palestra.csv")
+        cfg_p = importar_listas_presenca(pasta_p, [csv_p])
+        cfg_p.custo_total_em_reais = 1000.0
+        cfg_p.tempo_minimo_presenca_minutos = 30
+        cfg_p.ignorar_emails = ["palestrante@anm.gov.br"]
+        salvar_curso_json(pasta_p / "curso.json", cfg_p)
+
+        cfg_val = validar_curso_config(cfg_p)
+        saida_xlsx = pasta_p / "saida" / "relatorio_presencas" / "Relatório de Palestra - Palestra COM.xlsx"
+        res = gerar_relatorio_palestra(
+            arquivo_presenca=pasta_p / "entrada" / "presencas" / "palestra.csv",
+            caminho_saida_excel=saida_xlsx,
+            duracao_prevista_horas=cfg_val["CARGA_HORARIA"],
+            tempo_comparecimento_minutos=cfg_val["TEMPO_MINIMO_PRESENCA_MINUTOS"],
+            caminho_servidores=arq_serv,
+            caminho_convocados=pasta_p / "entrada" / "convidados" / "convidados.csv",
+            config=cfg_val,
+        )
+
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+        self.addCleanup(pythoncom.CoUninitialize)
+        excel = win32.DispatchEx("Excel.Application")
+        livro = None
+        try:
+            excel.DisplayAlerts = False
+            livro = excel.Workbooks.Open(str(res["caminho_saida"]))
+            ws_part = livro.Worksheets("Participantes")
+            ws_uorg = livro.Worksheets("Participação por UORG")
+            ws_ind = livro.Worksheets("Indicadores")
+
+            def conferir_cores(aba, linhas):
+                for i, linha in enumerate(linhas):
+                    cor = aba.Range(f"A{linha}").DisplayFormat.Interior.Color
+                    self.assertEqual(cor, (0xF2F2F2, 0xFFFFFF)[i % 2], (aba.Name, linha))
+
+            for col in "ABCDEFGHIJKL":
+                chave = ws_part.Range(f"{col}2:{col}5")
+                for ordem in (2, 1):
+                    ordenacao = ws_part.AutoFilter.Sort
+                    ordenacao.SortFields.Clear()
+                    ordenacao.SortFields.Add(chave, 0, ordem)
+                    ordenacao.Header = 1
+                    ordenacao.Apply()
+                    excel.CalculateFull()
+                    valores = [r[0] for r in chave.Value2]
+                    self.assertEqual(valores, sorted(valores, reverse=ordem == 2))
+                    conferir_cores(ws_part, [2, 3, 4, 5])
+                    self.assertEqual(int(ws_ind.Range("B3").Value2), 2)
+
+            for col in "ABCD":
+                chave = ws_uorg.Range(f"{col}2:{col}3")
+                for ordem in (1, 2):
+                    ordenacao = ws_uorg.AutoFilter.Sort
+                    ordenacao.SortFields.Clear()
+                    ordenacao.SortFields.Add(chave, 0, ordem)
+                    ordenacao.Header = 1
+                    ordenacao.Apply()
+                    excel.CalculateFull()
+                    valores = [r[0] for r in chave.Value2]
+                    self.assertEqual(valores, sorted(valores, reverse=ordem == 2))
+                    conferir_cores(ws_uorg, [2, 3])
+                    self.assertEqual(sum(int(r[0]) for r in ws_uorg.Range("C2:C3").Value2), 2)
+
+            ws_part.AutoFilter.Range.AutoFilter(7, "Presente")
+            self.assertEqual(excel.WorksheetFunction.Subtotal(103, ws_part.Range("A2:A5")), 2)
+            visiveis = [r for r in range(2, 6) if not ws_part.Rows(r).Hidden]
+            conferir_cores(ws_part, visiveis)
+            ws_part.ShowAllData()
+        finally:
+            if livro is not None:
+                livro.Close(SaveChanges=False)
+            excel.Quit()
 
 
 if __name__ == "__main__":
