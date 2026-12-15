@@ -542,12 +542,15 @@ class TabEmailsWidget(QWidget):
         self.log_solicitado.emit("sucesso", "Assunto e mensagem do e-mail salvos.")
         return True
 
-    def atualizar_dados(self, preservar_tabela_envio: bool = False) -> None:
+    def atualizar_dados(self, preservar_tabela_envio: bool = False) -> tuple[list[int], int]:
+        """Atualiza a prévia e devolve as posições prontas e a quantidade de PDFs ausentes."""
+        posicoes_prontas = []
+        sem_pdf = 0
         if self._pasta_curso is None:
             self._pode_testar_dest = False
             self._pode_enviar_lote = False
             self._atualizar_estado_mensagem()
-            return
+            return posicoes_prontas, sem_pdf
 
         pasta_saida = obter_pasta_saida_curso(self._pasta_curso)
         pasta_pdf = pasta_saida / "certificados_pdf"
@@ -571,9 +574,7 @@ class TabEmailsWidget(QWidget):
                 self._df_aptos = pd.DataFrame()
                 self.lbl_auditoria_envio.setText(f"Erro ao ler relatório: {exc}")
 
-            prontos = 0
             sem_email = 0
-            sem_pdf = 0
             registros_prev: List[Dict[str, Any]] = []
 
             for idx, (_, row_s) in enumerate(self._df_aptos.iterrows()):
@@ -581,15 +582,16 @@ class TabEmailsWidget(QWidget):
                 email = str(row_s.get("Email", "")).strip() if pd.notna(row_s.get("Email")) else ""
                 pdf = localizar_certificado_pdf(pasta_pdf, nome)
                 tem_pdf = existe_com_fallback(pdf)
+                if not tem_pdf:
+                    sem_pdf += 1
 
                 if not email:
                     sem_email += 1
                     reg_prev = {"Nome": nome, "Email": "—", "Status": "SEM E-MAIL", "Erro": "Cadastre o e-mail na lista para enviar"}
                 elif not tem_pdf:
-                    sem_pdf += 1
                     reg_prev = {"Nome": nome, "Email": email, "Status": "SEM PDF", "Erro": "Gere o certificado PDF na Aba 4"}
                 else:
-                    prontos += 1
+                    posicoes_prontas.append(idx)
                     reg_prev = {"Nome": nome, "Email": email, "Status": "PRONTO", "Erro": f"Anexo pronto: {pdf.name}"}
 
                 self.cmb_participante_teste.addItem(
@@ -599,6 +601,7 @@ class TabEmailsWidget(QWidget):
                 registros_prev.append(reg_prev)
 
             total = len(self._df_aptos)
+            prontos = len(posicoes_prontas)
             texto_aud = (
                 f"Aptos: {total}  |  Prontos para envio: {prontos}  |  "
                 f"Sem e-mail: {sem_email}  |  Sem PDF gerado: {sem_pdf}"
@@ -623,6 +626,7 @@ class TabEmailsWidget(QWidget):
             f"Último log: {self._ultimo_log.name}" if self._ultimo_log else "Nenhum log de envio registrado."
         )
         self._sincronizar_dialog_expandido()
+        return posicoes_prontas, sem_pdf
 
     def _sincronizar_dialog_expandido(self) -> None:
         if self._dlg_expandido is not None and shiboken6.isValid(self._dlg_expandido):
@@ -778,12 +782,30 @@ class TabEmailsWidget(QWidget):
         if config is None:
             return
 
-        total = len(self._df_aptos)
+        posicoes, sem_pdf = self.atualizar_dados()
+        total = len(posicoes)
+        aptos = len(self._df_aptos)
+        if not total:
+            QMessageBox.warning(
+                parent_ref, "Envio indisponível",
+                f"Nenhum destinatário pronto. Aptos sem PDF: {sem_pdf}. "
+                "Confira o relatório, os endereços de e-mail e os certificados na Aba 4.",
+            )
+            return
+        destinatarios = self._df_aptos.iloc[posicoes].copy()
+        parcial = total < aptos
+        if parcial:
+            mensagem = (
+                f"Apenas {total} de {aptos} participantes aptos estão prontos para envio.\n"
+                f"Aptos sem PDF: {sem_pdf}. Confira os pendentes ou gere novamente os certificados na Aba 4.\n\n"
+                "Deseja enviar agora somente aos destinatários prontos?"
+            )
+        else:
+            mensagem = f"Serão enviados e-mails individuais pelo Outlook a {total} participante(s).\n\nConfirmar envio?"
         resp = QMessageBox.question(
             parent_ref,
-            "Confirmar envio em massa",
-            f"Serão disparados e-mails individuais pelo Microsoft Outlook para até {total} participante(s) apto(s).\n\n"
-            "Deseja iniciar o envio definitivo agora?",
+            "Confirmar envio parcial" if parcial else "Confirmar envio em massa",
+            mensagem,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -798,7 +820,7 @@ class TabEmailsWidget(QWidget):
         worker = BaseTaskWorker(
             enviar_todos_emails,
             kwargs={
-                "df_aptos": self._df_aptos,
+                "df_aptos": destinatarios,
                 "pasta_pdf": pasta_saida / "certificados_pdf",
                 "pasta_logs": pasta_saida / "logs",
                 "config": config,

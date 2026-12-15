@@ -496,6 +496,11 @@ class TabRelatorioWidget(QWidget):
             self._dlg_expandido.definir_ocupado(True)
         worker.finished.connect(_liberar_dlg)
 
+        def _ao_interromper():
+            self.atualizar_visao_relatorio()
+            self.relatorio_atualizado.emit()
+            return "Confira os arquivos de entrada e gere o relatório novamente."
+
         def _ao_concluir(_df):
             _liberar_dlg()
             if self._pasta_curso is not None:
@@ -523,6 +528,7 @@ class TabRelatorioWidget(QWidget):
             ),
             cancelavel=False,
             ao_concluir=_ao_concluir,
+            ao_interromper=_ao_interromper,
         )
 
     def _ao_abrir_excel(self) -> None:

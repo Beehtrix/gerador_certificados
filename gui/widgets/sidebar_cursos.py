@@ -324,7 +324,7 @@ class SidebarCursosWidget(QFrame):
     def formatar_texto_item_curso(c: Dict[str, Any]) -> str:
         """Formata rótulo multi-linha do curso para exibição na lista lateral."""
         if c.get("qtd_certificados", 0) > 0:
-            badge = "Certificados OK"
+            badge = f"{c['qtd_certificados']} PDF(s)"
         elif c.get("tem_relatorio"):
             badge = "Relatório OK"
         elif c.get("qtd_presencas", 0) > 0:

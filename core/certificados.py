@@ -363,8 +363,15 @@ def gerar_pdf_pessoa(
         if salvar_ppt and caminho_ppt_final:
             apresentacao.SaveAs(str_ppt_final, formato_ppt)
 
-        # Salva diretamente em PDF
-        apresentacao.SaveAs(str_pdf_final, 32)
+        # Uma exportação interrompida pode deixar um anexo incompleto na pasta.
+        novo_pdf = not existe_com_fallback(caminho_pdf_final)
+        try:
+            apresentacao.SaveAs(str_pdf_final, 32)
+        except Exception:
+            if novo_pdf:
+                with suppress(OSError):
+                    caminho_pdf_final.unlink(missing_ok=True)
+            raise
 
     if not existe_com_fallback(caminho_pdf_final):
         raise FileNotFoundError(f"Falha ao gerar arquivo PDF para {nome}.")
@@ -538,7 +545,8 @@ def gerar_todos_certificados(
                 })
 
         # Geração do PowerPoint único consolidado com todos os participantes
-        if not foi_cancelado and not cancelado(cancel_event) and caminho_ppt_junto and len(df_aptos) > 0:
+        sem_falhas = all(r["Status"] == "OK" for r in resultados)
+        if sem_falhas and not foi_cancelado and not cancelado(cancel_event) and caminho_ppt_junto and len(df_aptos) > 0:
             emitir_progresso(on_progress, total_etapas, total_etapas, "Consolidando PowerPoint único...")
             emitir_log(on_log, "info", "Consolidando todos os certificados em um único arquivo PowerPoint...")
             try:

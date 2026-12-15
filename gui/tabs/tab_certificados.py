@@ -40,7 +40,7 @@ from core.diagnostico import (
     verificar_powerpoint,
     verificar_recursos_sistema,
 )
-from core.validator import listar_arquivos_validos
+from core.emails import localizar_certificado_pdf
 from gui.file_actions import abrir_no_sistema, localizar_primeiro_arquivo, salvar_copia_como
 from gui.widgets.controls import BannerAvisoDesatualizadoWidget, repolish_widget
 from gui.widgets.diagnostico_dialog import BannerDiagnosticoWidget, exibir_bloqueios_se_houver
@@ -73,6 +73,7 @@ class TabCertificadosWidget(QWidget):
         self._df_relatorio: Optional[pd.DataFrame] = None
         self._df_aptos: pd.DataFrame = pd.DataFrame()
         self._df_nao_aptos: pd.DataFrame = pd.DataFrame()
+        self.geracao_incompleta = False
         self._caminho_pdf_junto: Optional[Path] = None
         self._caminho_ppt_junto: Optional[Path] = None
         self._dlg_expandido: Optional[_DialogCertificadosExpandido] = None
@@ -233,11 +234,17 @@ class TabCertificadosWidget(QWidget):
         self._renderizar_tabela()
         self._atualizar_saidas_existentes()
 
-    def _atualizar_saidas_existentes(self) -> None:
+    @staticmethod
+    def _contar_pdfs(pasta: Path, aptos: pd.DataFrame) -> int:
+        esperados = {localizar_certificado_pdf(pasta, str(nome)) for nome in aptos.get("Nome", [])}
+        return sum(existe_com_fallback(pdf) for pdf in esperados)
+
+    def _atualizar_saidas_existentes(self, interrompida: bool = False) -> None:
         if self._pasta_curso is None:
             return
         pasta_saida = obter_pasta_saida_curso(self._pasta_curso)
-        pdfs_ind = listar_arquivos_validos(pasta_saida / "certificados_pdf", (".pdf",))
+        quantidade = self._contar_pdfs(pasta_saida / "certificados_pdf", self._df_aptos)
+        total = len(self._df_aptos)
         self._caminho_pdf_junto = localizar_primeiro_arquivo(pasta_saida / "certificados_juntos_pdf", (".pdf",))
         self._caminho_ppt_junto = localizar_primeiro_arquivo(pasta_saida / "certificados_juntos_ppt", (".pptx", ".pptm"))
 
@@ -246,7 +253,7 @@ class TabCertificadosWidget(QWidget):
         self.btn_abrir_ppt.setEnabled(self._caminho_ppt_junto is not None)
         self.btn_salvar_ppt.setEnabled(self._caminho_ppt_junto is not None)
 
-        self.lbl_saidas.setText(f"Arquivos gerados — PDFs individuais: {len(pdfs_ind)}")
+        self.lbl_saidas.setText(f"PDFs individuais disponíveis: {quantidade} de {total}")
 
         tem_pdf_junto = self._caminho_pdf_junto is not None
         self.chip_pdf_junto.setText("✓ PDF único pronto" if tem_pdf_junto else "PDF único: pendente")
@@ -264,7 +271,11 @@ class TabCertificadosWidget(QWidget):
             raiz=self._raiz_dados,
         )
         desatualizado = bool(status_desat["tem_certificados"] and status_desat["desatualizado"])
-        self._aplicar_estilo_botao_executar(desatualizado=desatualizado)
+        self.geracao_incompleta = interrompida or (
+            total > 0 and status_desat["tem_certificados"]
+            and (quantidade < total or not tem_pdf_junto or not tem_ppt_junto)
+        )
+        self._aplicar_estilo_botao_executar(desatualizado=desatualizado or self.geracao_incompleta)
         if desatualizado:
             if status_desat["relatorio_desatualizado"]:
                 titulo_aviso = "Etapas anteriores alteradas — regere o relatório (Aba 3) e os certificados"
@@ -276,6 +287,11 @@ class TabCertificadosWidget(QWidget):
                 titulo=titulo_aviso,
                 mensagem=status_desat["mensagem"],
                 texto_acao=texto_btn_banner,
+            )
+        elif self.geracao_incompleta:
+            self.banner_desatualizado.exibir_aviso(
+                titulo="Geração incompleta",
+                mensagem=f"{self.lbl_saidas.text()}. Confira o log e gere os certificados novamente.",
             )
         else:
             self.banner_desatualizado.ocultar()
@@ -426,7 +442,7 @@ class TabCertificadosWidget(QWidget):
         caminho_ppt_junto = pasta_juntos_ppt / obter_nome_arquivo_junto(nome_curso, pasta_juntos_ppt, ext_modelo)
         caminho_pdf_junto = pasta_juntos_pdf / obter_nome_arquivo_junto(nome_curso, pasta_juntos_pdf, ".pdf")
 
-        estado_exec = {"cancelado": False}
+        aptos = self._df_aptos.copy()
 
         def _tarefa_certificados(on_log=None, on_progress=None, cancel_event=None):
             esvaziar_pasta(pasta_juntos_pdf, (".pdf",))
@@ -434,7 +450,7 @@ class TabCertificadosWidget(QWidget):
             esvaziar_pasta(pasta_pdf, (".pdf",))
 
             df_res = gerar_todos_certificados(
-                df_aptos=self._df_aptos,
+                df_aptos=aptos,
                 modelo_powerpoint=modelo_ppt,
                 pasta_ppt=None,
                 pasta_pdf=pasta_pdf,
@@ -448,37 +464,39 @@ class TabCertificadosWidget(QWidget):
             )
 
             if not (cancel_event and cancel_event.is_set()):
-                juntar_certificados_pdf(
+                if (
+                    len(df_res) != len(aptos)
+                    or not df_res["Status"].eq("OK").all()
+                    or self._contar_pdfs(pasta_pdf, aptos) != len(aptos)
+                ):
+                    raise RuntimeError("Nem todos os PDFs individuais foram gerados. Consulte o log de geração.")
+                if not existe_com_fallback(caminho_ppt_junto):
+                    raise RuntimeError("O PowerPoint consolidado não foi gerado.")
+                consolidado = juntar_certificados_pdf(
                     pasta_pdf,
                     caminho_pdf_junto,
                     on_log=on_log,
                     on_progress=on_progress,
                     cancel_event=cancel_event,
                 )
+                if not existe_com_fallback(consolidado):
+                    raise RuntimeError("O PDF consolidado não foi gerado.")
 
-            estado_exec["cancelado"] = bool(cancel_event and cancel_event.is_set())
             return df_res
 
         worker = BaseTaskWorker(_tarefa_certificados, usar_com=True)
 
+        def _interromper():
+            self._atualizar_saidas_existentes(interrompida=True)
+            self._renderizar_tabela()
+            self.certificados_atualizados.emit()
+            return f"{self.lbl_saidas.text()}. Confira o log e gere os certificados novamente."
+
         def _fim_certs(_res):
-            if not estado_exec["cancelado"] and self._pasta_curso is not None:
-                pasta_sai = obter_pasta_saida_curso(self._pasta_curso)
-                tem_algo = bool(
-                    listar_arquivos_validos(pasta_sai / "certificados_pdf", (".pdf",))
-                    or localizar_primeiro_arquivo(pasta_sai / "certificados_juntos_pdf", (".pdf",))
-                    or localizar_primeiro_arquivo(pasta_sai / "certificados_juntos_ppt", (".pptx", ".pptm"))
-                )
-                if tem_algo:
-                    self._cfg = registrar_geracao_certificados(
-                        self._pasta_curso,
-                        self._cfg,
-                        raiz=self._raiz_dados,
-                    )
+            self._cfg = registrar_geracao_certificados(self._pasta_curso, self._cfg, raiz=self._raiz_dados)
             self._atualizar_saidas_existentes()
             self._renderizar_tabela()
-            if not estado_exec["cancelado"] and self._cfg is not None:
-                self.curso_atualizado.emit(self._cfg)
+            self.curso_atualizado.emit(self._cfg)
             self.certificados_atualizados.emit()
 
         self._executar_worker(
@@ -487,4 +505,5 @@ class TabCertificadosWidget(QWidget):
             titulo_fim="Certificados individuais e consolidados (PPTX + PDF) gerados!",
             cancelavel=True,
             ao_concluir=_fim_certs,
+            ao_interromper=_interromper,
         )

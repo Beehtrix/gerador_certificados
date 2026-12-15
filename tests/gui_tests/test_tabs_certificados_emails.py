@@ -14,9 +14,111 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from gui.main_window import MainWindow
+
+
+class TestGeracaoIncompleta(GuiTestCase):
+    def setUp(self):
+        super().setUp()
+        from core.app_paths import obter_pasta_saida_curso
+
+        self.janela = MainWindow(raiz_dados=self.temp_dir / "dados")
+        self.addCleanup(self.janela.close)
+        self.janela.acao_novo_curso("Curso")
+        self.certs = self.janela.tab_certificados
+        self.emails = self.janela.tab_emails
+        self.saida = obter_pasta_saida_curso(self.janela.curso_atual_pasta)
+        self.rel = self.saida / "relatorio_presencas" / "relatorio.xlsx"
+        self.rel.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({
+            "Nome": ["Ana", "Bia"], "Email": ["ana@example.org", "bia@example.org"],
+            "Apto por CH": ["APTO", "APTO"],
+        }).to_excel(self.rel, index=False)
+        self.pdf = self.saida / "certificados_pdf" / "CERT_ANA.pdf"
+        self.pdf.parent.mkdir(parents=True, exist_ok=True)
+        self.pdf.write_bytes(b"pdf")
+        self.janela._ao_relatorio_atualizado()
+
+    def test_falha_individual_cancelamento_e_excecao_atualizam_abas(self):
+        modelo = self.temp_dir / "modelo.pptx"
+        modelo.touch()
+        for modo in ("individual", "cancelamento", "excecao"):
+            def gerar(**kwargs):
+                if modo == "excecao":
+                    raise RuntimeError("PowerPoint indisponível")
+                self.pdf.write_bytes(b"pdf")
+                if modo == "cancelamento":
+                    kwargs["cancel_event"].set()
+                    return pd.DataFrame({"Status": ["OK"]})
+                return pd.DataFrame({"Status": ["OK", "ERRO"]})
+
+            with (
+                self.subTest(modo=modo),
+                patch("gui.tabs.tab_certificados.localizar_modelo_global", return_value=modelo),
+                patch("gui.tabs.tab_certificados.obter_configuracao", return_value={}),
+                patch.object(self.certs, "_verificar_prereq_certificados", return_value=True),
+                patch("gui.tabs.tab_certificados.gerar_todos_certificados", side_effect=gerar),
+                patch("gui.tabs.tab_certificados.registrar_geracao_certificados") as registrar,
+                patch.object(QMessageBox, "warning") as aviso,
+            ):
+                self.certs.acao_executar()
+                self._aguardar_worker(self.janela)
+                registrar.assert_not_called()
+                esperado = "0 de 2" if modo == "excecao" else "1 de 2"
+                self.assertIn(esperado, self.certs.lbl_saidas.text())
+                self.assertIn(esperado, aviso.call_args.args[2])
+                self.assertIn("cancelada" if modo == "cancelamento" else "incompleta", aviso.call_args.args[1])
+                self.assertFalse(self.certs.btn_abrir_pdf.isEnabled())
+                self.assertEqual(self.emails.btn_enviar_todos.isEnabled(), modo != "excecao")
+                self.assertNotEqual(self.janela.lbl_curso_status_badge.text(), "Certificados OK")
+
+    def test_envio_parcial_reconfere_arquivos_e_limita_destinatarios(self):
+        outro = self.pdf.with_name("CERT_BIA.pdf")
+        outro.write_bytes(b"pdf")
+        self.emails.atualizar_dados()
+        outro.unlink()
+        with (
+            patch.object(self.emails, "_preparar_config_para_envio", return_value={}),
+            patch.object(self.emails, "_executar_worker") as executar,
+            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No) as confirmar,
+            patch.object(QMessageBox, "warning") as aviso,
+        ):
+            self.emails.acao_enviar_todos()
+            executar.assert_not_called()
+            self.assertIn("1 de 2", confirmar.call_args.args[2])
+            self.assertIn("sem PDF: 1", confirmar.call_args.args[2])
+            self.assertEqual(confirmar.call_args.args[-1], QMessageBox.StandardButton.No)
+            confirmar.return_value = QMessageBox.StandardButton.Yes
+            self.emails.acao_enviar_todos()
+            worker = executar.call_args.args[0]
+            self.assertEqual(worker._kwargs["df_aptos"]["Nome"].tolist(), ["Ana"])
+            self.pdf.unlink()
+            self.emails.acao_enviar_todos()
+            executar.assert_called_once()
+            aviso.assert_called_once()
+            self.assertFalse(self.emails.btn_enviar_todos.isEnabled())
+
+    def test_falha_relatorio_limpa_previa_e_abas_dependentes(self):
+        aba = self.janela.tab_relatorio
+        params = {
+            "pasta_saida_rel": self.rel.parent, "caminho_saida": self.rel,
+            "auditoria": {"arquivos": {"servidores": None, "convidados": None, "presencas": []}},
+            "config": dict.fromkeys(["CARGA_HORARIA", "TEMPO_MINIMO_PRESENCA_MINUTOS",
+                                     "PERCENTUAL_MINIMO_CARGA", "PERCENTUAL_MINIMO_ENCONTROS"], 1),
+        }
+        with (
+            patch.object(aba, "_preparar_parametros_relatorio", return_value=params),
+            patch("gui.tabs.tab_relatorio.gerar_relatorio", side_effect=RuntimeError("falha Excel")),
+            patch.object(QMessageBox, "warning") as aviso,
+        ):
+            aba.acao_gerar_relatorio()
+            self._aguardar_worker(self.janela)
+            self.assertIn("falha Excel", aviso.call_args.args[2])
+        self.assertFalse(aba.btn_abrir_excel.isEnabled())
+        self.assertTrue(self.certs._df_aptos.empty)
+        self.assertFalse(self.emails.btn_enviar_todos.isEnabled())
 
 
 class TestTabsCertificadosEmails(GuiTestCase):

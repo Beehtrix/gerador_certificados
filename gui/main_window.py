@@ -610,7 +610,6 @@ class MainWindow(QMainWindow):
             salvar_app_config(app_cfg_path, app_cfg)
 
         self._aplicar_modo_abas(cfg.eh_palestra)
-        self._atualizar_cabecalho_curso()
         for aba in (self.tab_arquivos, self.tab_config, self.tab_relatorio):
             aba.carregar_curso(pasta, cfg)
         if cfg.eh_palestra:
@@ -620,6 +619,7 @@ class MainWindow(QMainWindow):
         else:
             for aba in (self.tab_certificados, self.tab_emails):
                 aba.carregar_curso(pasta, cfg)
+        self._atualizar_cabecalho_curso()
         self._aba_anterior_idx = self.tabs.currentIndex()
         self.stack_conteudo.setCurrentWidget(self.pagina_curso)
 
@@ -639,7 +639,6 @@ class MainWindow(QMainWindow):
             salvar_curso(self.curso_atual_pasta, cfg_atualizado)
 
         self.curso_atual_cfg = cfg_atualizado
-        self._atualizar_cabecalho_curso()
         abas_destino = (
             (self.tab_arquivos, self.tab_config, self.tab_relatorio)
             if cfg_atualizado.eh_palestra
@@ -649,6 +648,7 @@ class MainWindow(QMainWindow):
             if sender is not aba:
                 aba.carregar_curso(self.curso_atual_pasta, cfg_atualizado)
         self._atualizar_sidebar_sem_recarregar_abas()
+        self._atualizar_cabecalho_curso()
 
     def _ao_relatorio_atualizado(self) -> None:
         """Atualiza abas dependentes e badge na barra lateral após gerar relatório Excel."""
@@ -710,6 +710,7 @@ class MainWindow(QMainWindow):
         titulo_fim: str,
         cancelavel: bool = True,
         ao_concluir=None,
+        ao_interromper=None,
     ) -> None:
         """Executa um BaseTaskWorker mantendo a UI responsiva e conectada ao LogPanelWidget."""
         if self._worker_ativo is not None and self._worker_ativo.isRunning():
@@ -738,18 +739,31 @@ class MainWindow(QMainWindow):
             self.sidebar.setEnabled(True)
             self.tabs.setEnabled(True)
 
-            if estado["erro"] is not None:
+            cancelado = worker.cancel_event.is_set()
+            if estado["erro"] is None and ao_concluir is not None and not (cancelado and ao_interromper):
+                try:
+                    ao_concluir(estado["resultado"])
+                except Exception as exc:
+                    estado["erro"] = f"Erro ao atualizar interface: {exc}"
+
+            if ao_interromper is not None and (estado["erro"] is not None or cancelado):
+                try:
+                    resumo = ao_interromper()
+                except Exception as exc:
+                    resumo = f"Não foi possível atualizar os arquivos. Reabra o curso. {exc}"
+                if estado["erro"]:
+                    self.log_panel.registrar_log("erro", estado["erro"])
+                titulo = "Geração cancelada" if cancelado else "Geração incompleta"
+                self.log_panel.registrar_log("aviso", resumo)
+                self.log_panel.finalizar_tarefa(titulo, erro=not cancelado, cancelado=cancelado)
+                detalhe = f"\n\n{estado['erro']}" if estado["erro"] else ""
+                QMessageBox.warning(self, titulo, resumo + detalhe)
+            elif estado["erro"] is not None:
                 msg_erro = str(estado["erro"])
                 self.log_panel.registrar_log("erro", msg_erro)
                 self.log_panel.finalizar_tarefa("Falha na execução da tarefa.", erro=True)
                 QMessageBox.critical(self, "Erro na execução", msg_erro)
             else:
-                if ao_concluir is not None:
-                    try:
-                        ao_concluir(estado["resultado"])
-                    except Exception as exc:
-                        self.log_panel.registrar_log("erro", f"Erro ao atualizar interface: {exc}")
-                cancelado = worker.cancel_event.is_set()
                 msg_fim = "Operação cancelada pelo usuário." if cancelado else titulo_fim
                 self.log_panel.finalizar_tarefa(msg_fim, erro=False, cancelado=cancelado)
 
@@ -834,6 +848,8 @@ class MainWindow(QMainWindow):
             if c.get("id_curso") != cfg.id_curso:
                 continue
             if c.get("qtd_certificados", 0) > 0:
+                if self.tab_certificados.geracao_incompleta:
+                    return "Certificados incompletos", "AVISO"
                 if self.curso_atual_pasta is not None:
                     st_cert = verificar_desatualizacao_certificados(self.curso_atual_pasta, config=cfg, raiz=self.raiz_dados)
                     if st_cert["desatualizado"]:

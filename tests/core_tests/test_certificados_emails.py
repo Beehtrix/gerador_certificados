@@ -94,6 +94,24 @@ class TestSessaoPowerPoint(TempDirTestCase):
         self.ppt.Quit.assert_not_called()
         self.processos.assert_not_called()
 
+    def test_falha_individual_preserva_validos_e_nao_consolida_lote_incompleto(self):
+        def salvar(destino, formato):
+            Path(destino).write_bytes(b"pdf")
+            if "BIA" in destino:
+                raise RuntimeError("exportação interrompida")
+
+        self.copia.SaveAs.side_effect = salvar
+        pasta = self.temp_dir / "pdf"
+        resultado = cert_mod.gerar_todos_certificados(
+            pd.DataFrame({"Nome": ["Ana", "Bia"]}), self.modelo, None, pasta,
+            self.temp_dir / "logs", {}, caminho_ppt_junto=self.saida,
+        )
+        self.assertEqual(resultado["Status"].tolist(), ["OK", "ERRO"])
+        self.assertTrue((pasta / "CERT_ANA.pdf").exists())
+        self.assertFalse((pasta / "CERT_BIA.pdf").exists())
+        self.assertFalse(self.saida.exists())
+        self.assertEqual(len(list((self.temp_dir / "logs").glob("log_certificados_*.xlsx"))), 1)
+
 
 class TestCertificadosEmails(TempDirTestCase):
 
