@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
             verificar_completo_fn=lambda **kw: verificar_ambiente_completo(**kw),
             verificar_recursos_fn=lambda **kw: verificar_recursos_sistema(**kw),
             auto_verificar_com=auto_verificar_com,
+            pausar_monitor_fn=lambda: self._worker_ativo is not None and self._worker_ativo.isRunning(),
         )
 
         self._atualizar_recursos_globais()

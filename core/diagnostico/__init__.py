@@ -32,6 +32,7 @@ from core.diagnostico.recursos import (
 )
 from core.diagnostico.windows_utils import (
     _PROCESSENTRY32W,
+    _abrir_executavel_office,
     _extrair_hresult_texto,
     _finalizar_com_seguro,
     _inicializar_com_se_preciso,
@@ -56,10 +57,14 @@ def verificar_ambiente_completo(
     testar_com: bool = False,
     *,
     iniciar_powerpoint: bool = True,
+    iniciar_outlook: bool = True,
 ) -> RelatorioDiagnosticoAmbiente:
-    """Permite testar a conta do Outlook sem iniciar o PowerPoint na abertura."""
+    """Permite testar a conta do Outlook sem iniciar o PowerPoint ou o Outlook na abertura."""
     ppt_item = verificar_powerpoint(testar_com=testar_com and iniciar_powerpoint)
-    out_app, out_conta = verificar_outlook_classic(testar_com=testar_com)
+    if iniciar_outlook:
+        out_app, out_conta = verificar_outlook_classic(testar_com=testar_com)
+    else:
+        out_app, out_conta = verificar_outlook_classic(testar_com=testar_com, iniciar_outlook=False)
     rec_item = verificar_recursos_sistema(raiz_dados=raiz_dados, pasta_curso=pasta_curso)
     return RelatorioDiagnosticoAmbiente(
         itens=[ppt_item, out_app, out_conta, rec_item],
@@ -77,6 +82,7 @@ __all__ = [
     "_OL_CONNECTION_OFFLINE",
     "_PROCESSENTRY32W",
     "_VERSOES_OFFICE",
+    "_abrir_executavel_office",
     "_descrever_temporarios_office",
     "_extrair_hresult_texto",
     "_finalizar_com_seguro",

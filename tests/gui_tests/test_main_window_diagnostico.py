@@ -357,8 +357,17 @@ class TestMainWindowDiagnostico(GuiTestCase):
         janela.close()
 
         # 6. Abertura interativa (auto_verificar_com=True) executa checagem COM automática silenciosa sem travar UI
-        def _fake_check(raiz_dados=None, pasta_curso=None, testar_com=False, iniciar_powerpoint=True):
-            if testar_com and iniciar_powerpoint:
+        chamadas_auto = []
+
+        def _fake_check(
+            raiz_dados=None,
+            pasta_curso=None,
+            testar_com=False,
+            iniciar_powerpoint=True,
+            iniciar_outlook=True,
+        ):
+            chamadas_auto.append((testar_com, iniciar_powerpoint, iniciar_outlook))
+            if testar_com and (iniciar_powerpoint or iniciar_outlook):
                 return relatorio_erro
             return relatorio_ok if testar_com else relatorio_excel_aberto
 
@@ -375,6 +384,8 @@ class TestMainWindowDiagnostico(GuiTestCase):
 
             self.assertIsNotNone(janela_auto.relatorio_ambiente)
             self.assertTrue(janela_auto.relatorio_ambiente.modo_completo)
+            self.assertIn((False, True, True), chamadas_auto)
+            self.assertIn((True, False, False), chamadas_auto)
             self.assertEqual(janela_auto.btn_status_ambiente.text(), "Ambiente: OK")
             self.assertIn("servidor@anm.gov.br", janela_auto.relatorio_ambiente.obter("conta_outlook").resumo)
 
@@ -384,6 +395,239 @@ class TestMainWindowDiagnostico(GuiTestCase):
             self.assertTrue(janela_auto.relatorio_ambiente.modo_completo)
             self.assertIn("servidor@anm.gov.br", janela_auto.relatorio_ambiente.obter("conta_outlook").resumo)
             janela_auto.close()
+
+    def test_monitor_outlook_fechado_iniciando_conectado_fechado_sem_cliques(self):
+        import core.diagnostico as diag_mod
+
+        raiz = self.temp_dir / "dados_monitor"
+
+        def _mk_rel(resumo_app: str, nivel_conta: str, resumo_conta: str, modo_completo: bool):
+            return diag_mod.RelatorioDiagnosticoAmbiente(
+                itens=[
+                    diag_mod.StatusItemDiagnostico(
+                        "powerpoint", "Microsoft PowerPoint", "OK", "PowerPoint instalado."
+                    ),
+                    diag_mod.StatusItemDiagnostico(
+                        "outlook", "Microsoft Outlook Clássico", "OK", resumo_app
+                    ),
+                    diag_mod.StatusItemDiagnostico(
+                        "conta_outlook", "Conta / Login do Outlook", nivel_conta, resumo_conta
+                    ),
+                    diag_mod.StatusItemDiagnostico(
+                        "recursos", "Recursos Globais e Pastas", "OK", "Pasta gravável."
+                    ),
+                ],
+                modo_completo=modo_completo,
+            )
+
+        rel_fechado = _mk_rel(
+            "Microsoft Outlook Clássico instalado (fechado no momento).",
+            "AVISO",
+            "Aguardando o Outlook Clássico para verificar a conta.",
+            modo_completo=True,
+        )
+        rel_iniciando = _mk_rel(
+            "Outlook Clássico iniciando (aguardando sessão COM responder).",
+            "AVISO",
+            "Aguardando o Outlook Clássico concluir a inicialização para verificar a conta.",
+            modo_completo=True,
+        )
+        rel_conectado = _mk_rel(
+            "Outlook Clássico ativo e respondendo.",
+            "OK",
+            "Conectado e logado como: servidor@anm.gov.br",
+            modo_completo=True,
+        )
+
+        estados_bg = iter([rel_fechado, rel_iniciando, rel_conectado, rel_fechado])
+        chamadas = []
+        historico = []
+
+        def _fake_check(
+            raiz_dados=None,
+            pasta_curso=None,
+            testar_com=False,
+            iniciar_powerpoint=True,
+            iniciar_outlook=True,
+        ):
+            chamadas.append((testar_com, iniciar_powerpoint, iniciar_outlook))
+            if not testar_com:
+                return _mk_rel(
+                    "Microsoft Outlook Clássico instalado (fechado no momento).",
+                    "AVISO",
+                    "Aguardando o Outlook Clássico para verificar a conta.",
+                    modo_completo=False,
+                )
+            self.assertFalse(iniciar_powerpoint)
+            self.assertFalse(iniciar_outlook)
+            try:
+                return next(estados_bg)
+            except StopIteration:
+                return rel_fechado
+
+        def _aguardar_estado(janela_alvo, condicao, timeout=3.0):
+            prazo = time.monotonic() + timeout
+            while time.monotonic() < prazo:
+                QApplication.processEvents()
+                if condicao():
+                    return True
+                time.sleep(0.01)
+            return condicao()
+
+        with patch("gui.main_window.verificar_ambiente_completo", side_effect=_fake_check):
+            janela = MainWindow(raiz_dados=raiz, auto_verificar_com=True)
+            janela._diag_controller._intervalo_monitor_ms = 25
+            janela._diag_controller.agendar_diagnostico_inicial(10)
+            janela.show()
+
+            # Captura cada resumo de conta aplicado automaticamente sem cliques
+            orig_aplicar = janela._diag_controller.aplicar_relatorio
+
+            def _rastrear(rel, **kw):
+                orig_aplicar(rel, **kw)
+                conta = rel.obter("conta_outlook")
+                if conta is not None:
+                    historico.append((rel.modo_completo, conta.nivel, conta.resumo))
+
+            janela._diag_controller.aplicar_relatorio = _rastrear
+
+            # Aguarda concluir toda a sequência: fechado -> iniciando -> conectado -> fechado
+            self.assertTrue(
+                _aguardar_estado(
+                    janela,
+                    lambda: sum(1 for mc, nv, _ in historico if mc and nv == "AVISO") >= 3
+                    and any(mc and nv == "OK" for mc, nv, _ in historico),
+                ),
+                f"Sequência não completada; histórico={historico}",
+            )
+            QApplication.processEvents()
+
+            # Verifica que passou pelas 4 etapas em ordem: fechado -> iniciando -> conectado -> fechado
+            resumos_bg = [res for mc, _nv, res in historico if mc]
+            idx_fech_1 = next(i for i, r in enumerate(resumos_bg) if "para verificar a conta" in r.lower())
+            idx_inic = next(i for i, r in enumerate(resumos_bg) if "concluir a inicialização" in r.lower())
+            idx_conc = next(i for i, r in enumerate(resumos_bg) if "servidor@anm.gov.br" in r.lower())
+            idx_fech_2 = next(
+                i for i, r in enumerate(resumos_bg) if i > idx_conc and "para verificar a conta" in r.lower()
+            )
+            self.assertLess(idx_fech_1, idx_inic)
+            self.assertLess(idx_inic, idx_conc)
+            self.assertLess(idx_conc, idx_fech_2)
+
+            # Ao retornar para fechado, banner da Aba 5 volta a avisar sem bloquear Aba 4 ou botões
+            self.assertEqual(janela.btn_status_ambiente.property("nivel"), "AVISO")
+            self.assertFalse(janela.tab_emails.banner_diagnostico.isHidden())
+            self.assertEqual(janela.tab_emails.banner_diagnostico.nivel_atual, "AVISO")
+            self.assertTrue(janela.tab_certificados.banner_diagnostico.isHidden())
+
+            janela.close()
+
+    def test_diagnostico_com_resposta_lenta_sem_concorrencia_nem_sobrescrita(self):
+        import threading
+        import core.diagnostico as diag_mod
+
+        raiz = self.temp_dir / "dados_lento"
+
+        rel_antigo_lento = diag_mod.RelatorioDiagnosticoAmbiente(
+            itens=[
+                diag_mod.StatusItemDiagnostico("powerpoint", "Microsoft PowerPoint", "OK", "PowerPoint instalado."),
+                diag_mod.StatusItemDiagnostico("outlook", "Microsoft Outlook Clássico", "OK", "Fechado."),
+                diag_mod.StatusItemDiagnostico(
+                    "conta_outlook", "Conta / Login do Outlook", "AVISO", "Resposta lenta antiga."
+                ),
+                diag_mod.StatusItemDiagnostico("recursos", "Recursos Globais e Pastas", "OK", "Pasta gravável."),
+            ],
+            modo_completo=True,
+        )
+        rel_atual_conectado = diag_mod.RelatorioDiagnosticoAmbiente(
+            itens=[
+                diag_mod.StatusItemDiagnostico("powerpoint", "Microsoft PowerPoint", "OK", "PowerPoint ativo."),
+                diag_mod.StatusItemDiagnostico("outlook", "Microsoft Outlook Clássico", "OK", "Outlook ativo."),
+                diag_mod.StatusItemDiagnostico(
+                    "conta_outlook",
+                    "Conta / Login do Outlook",
+                    "OK",
+                    "Conectado e logado como: atual@anm.gov.br",
+                ),
+                diag_mod.StatusItemDiagnostico("recursos", "Recursos Globais e Pastas", "OK", "Pasta gravável."),
+            ],
+            modo_completo=True,
+        )
+
+        iniciou_bg = threading.Event()
+        liberar_bg = threading.Event()
+        estado_conc = {"ativas": 0, "max_ativas": 0, "chamadas_bg": 0}
+        lock_conc = threading.Lock()
+
+        def _fake_lento(
+            raiz_dados=None,
+            pasta_curso=None,
+            testar_com=False,
+            iniciar_powerpoint=True,
+            iniciar_outlook=True,
+        ):
+            if not testar_com:
+                return diag_mod.RelatorioDiagnosticoAmbiente(
+                    itens=[
+                        diag_mod.StatusItemDiagnostico("powerpoint", "Microsoft PowerPoint", "OK", "OK"),
+                        diag_mod.StatusItemDiagnostico("outlook", "Microsoft Outlook Clássico", "OK", "OK"),
+                        diag_mod.StatusItemDiagnostico(
+                            "conta_outlook", "Conta / Login do Outlook", "AVISO", "Aguardando."
+                        ),
+                        diag_mod.StatusItemDiagnostico("recursos", "Recursos Globais e Pastas", "OK", "OK"),
+                    ],
+                    modo_completo=False,
+                )
+            with lock_conc:
+                estado_conc["ativas"] += 1
+                estado_conc["chamadas_bg"] += 1
+                estado_conc["max_ativas"] = max(estado_conc["max_ativas"], estado_conc["ativas"])
+            iniciou_bg.set()
+            liberar_bg.wait(timeout=3.0)
+            with lock_conc:
+                estado_conc["ativas"] -= 1
+            return rel_antigo_lento
+
+        with patch("gui.main_window.verificar_ambiente_completo", side_effect=_fake_lento):
+            janela = MainWindow(raiz_dados=raiz, auto_verificar_com=True)
+            janela._diag_controller._intervalo_monitor_ms = 500
+            janela._diag_controller.agendar_diagnostico_inicial(10)
+            janela.show()
+
+            prazo = time.monotonic() + 2.0
+            while not iniciou_bg.is_set() and time.monotonic() < prazo:
+                QApplication.processEvents()
+                time.sleep(0.01)
+            self.assertTrue(iniciou_bg.is_set())
+
+            # Interface permanece responsiva enquanto a chamada COM lenta está em andamento
+            t0 = time.monotonic()
+            janela.txt_busca_curso.setText("teste")
+            QApplication.processEvents()
+            self.assertLess(time.monotonic() - t0, 0.3)
+            self.assertEqual(janela.txt_busca_curso.text(), "teste")
+
+            # Tentativa de disparar o monitor simultaneamente é ignorada
+            janela._diag_controller._disparar_monitor_outlook()
+            QApplication.processEvents()
+            self.assertEqual(estado_conc["chamadas_bg"], 1)
+            self.assertEqual(estado_conc["max_ativas"], 1)
+
+            # Um relatório mais recente chega antes da resposta lenta terminar
+            janela._aplicar_relatorio_ambiente(rel_atual_conectado)
+            self.assertEqual(janela.btn_status_ambiente.text(), "Ambiente: OK")
+
+            # Libera a resposta antiga lenta e garante que ela NÃO sobrescreve o estado atual
+            liberar_bg.set()
+            prazo_fim = time.monotonic() + 2.0
+            while janela._diag_controller._bg_em_execucao and time.monotonic() < prazo_fim:
+                QApplication.processEvents()
+                time.sleep(0.01)
+            QApplication.processEvents()
+
+            self.assertEqual(janela.btn_status_ambiente.text(), "Ambiente: OK")
+            self.assertIn("atual@anm.gov.br", janela.relatorio_ambiente.obter("conta_outlook").resumo)
+            janela.close()
 
 
 if __name__ == "__main__":

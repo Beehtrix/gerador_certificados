@@ -16,7 +16,7 @@ from gui.workers import BaseTaskWorker
 class _DiagnosticoComBridge(QObject):
     """Ponte thread-safe para entregar o resultado da checagem COM silenciosa à thread da GUI."""
 
-    concluido = Signal(object)
+    concluido = Signal(int, object)
 
 
 class DiagnosticoController(QObject):
@@ -33,6 +33,8 @@ class DiagnosticoController(QObject):
         verificar_completo_fn: Callable[..., RelatorioDiagnosticoAmbiente],
         verificar_recursos_fn: Callable[..., Any],
         auto_verificar_com: bool = False,
+        intervalo_monitor_ms: int = 3000,
+        pausar_monitor_fn: Optional[Callable[[], bool]] = None,
     ):
         super().__init__(parent_window)
         self._parent_window = parent_window
@@ -44,25 +46,75 @@ class DiagnosticoController(QObject):
         self._verificar_completo_fn = verificar_completo_fn
         self._verificar_recursos_fn = verificar_recursos_fn
         self._auto_verificar_com = bool(auto_verificar_com)
+        self._intervalo_monitor_ms = max(20, int(intervalo_monitor_ms))
+        self._pausar_monitor_fn = pausar_monitor_fn
 
         self.relatorio_ambiente: Optional[RelatorioDiagnosticoAmbiente] = None
         self._worker_diagnostico: Optional[BaseTaskWorker] = None
+        self._thread_bg: Optional[threading.Thread] = None
+        self._bg_em_execucao = False
+        self._geracao_diagnostico = 0
         self._diag_stop_event = threading.Event()
         self._diag_bridge = _DiagnosticoComBridge(self)
         self._diag_bridge.concluido.connect(self._ao_diagnostico_silencioso_concluido)
+        self._dlg_ativo: Optional[DialogDiagnosticoAmbiente] = None
 
         self._timer_diagnostico = QTimer(self)
         self._timer_diagnostico.setSingleShot(True)
         self._timer_diagnostico.timeout.connect(self._iniciar_diagnostico_inicial)
 
+        self._timer_monitor = QTimer(self)
+        self._timer_monitor.setSingleShot(True)
+        self._timer_monitor.timeout.connect(self._disparar_monitor_outlook)
+
     def agendar_diagnostico_inicial(self, atraso_ms: int = 250) -> None:
         """Agenda a checagem inicial leve logo após a abertura da janela."""
         self._timer_diagnostico.start(atraso_ms)
 
-    def aplicar_relatorio(self, relatorio: RelatorioDiagnosticoAmbiente) -> None:
+    def _preservar_powerpoint_verificado(
+        self, relatorio: RelatorioDiagnosticoAmbiente
+    ) -> RelatorioDiagnosticoAmbiente:
+        """Mantém resultado de teste manual COM do PowerPoint quando o monitor só verifica o Outlook."""
+        if self.relatorio_ambiente is None:
+            return relatorio
+        ppt_ant = self.relatorio_ambiente.obter("powerpoint")
+        ppt_novo = relatorio.obter("powerpoint")
+        if (
+            ppt_ant is not None
+            and ppt_novo is not None
+            and ppt_ant.nivel == "OK"
+            and ppt_ant.detalhes.get("versao")
+            and ppt_novo.nivel == "OK"
+            and ppt_novo.detalhes.get("progid_ok")
+            and not ppt_novo.detalhes.get("versao")
+        ):
+            itens = [(ppt_ant if it.chave == "powerpoint" else it) for it in relatorio.itens]
+            return RelatorioDiagnosticoAmbiente(
+                itens=itens,
+                executado_em=relatorio.executado_em,
+                modo_completo=relatorio.modo_completo,
+            )
+        return relatorio
+
+    def aplicar_relatorio(
+        self,
+        relatorio: RelatorioDiagnosticoAmbiente,
+        *,
+        _preservar_geracao: bool = False,
+    ) -> None:
         """Sincroniza o indicador do Header e notifica a janela principal."""
         if self._timer_diagnostico.isActive():
             self._timer_diagnostico.stop()
+        if not _preservar_geracao:
+            self._geracao_diagnostico += 1
+
+        nivel_anterior = self._btn_status_ambiente.property("nivel")
+        itens_anteriores = (
+            [(it.chave, it.nivel, it.resumo, it.orientacao) for it in self.relatorio_ambiente.itens]
+            if self.relatorio_ambiente is not None
+            else None
+        )
+        itens_novos = [(it.chave, it.nivel, it.resumo, it.orientacao) for it in relatorio.itens]
         self.relatorio_ambiente = relatorio
         nivel = relatorio.nivel_geral
 
@@ -75,22 +127,74 @@ class DiagnosticoController(QObject):
 
         self._btn_status_ambiente.setText(texto_btn)
         self._btn_status_ambiente.setProperty("nivel", nivel)
-        repolish_widget(self._btn_status_ambiente)
+        if nivel != nivel_anterior:
+            repolish_widget(self._btn_status_ambiente)
 
         linhas_tip = [f"• {it.nome} [{it.nivel}]: {it.resumo}" for it in relatorio.itens]
         linhas_tip.append("Clique para abrir o Diagnóstico do Ambiente.")
         self._btn_status_ambiente.setToolTip("\n".join(linhas_tip))
 
         self._on_relatorio_aplicado(relatorio)
+        if (
+            itens_novos != itens_anteriores
+            and self._dlg_ativo is not None
+            and shiboken6.isValid(self._dlg_ativo)
+            and self._dlg_ativo._worker_com is None
+        ):
+            self._dlg_ativo.aplicar_relatorio(relatorio)
+
+    def _agendar_proximo_monitor(self) -> None:
+        if (
+            self._auto_verificar_com
+            and not self._diag_stop_event.is_set()
+            and not self._bg_em_execucao
+            and not (self._worker_diagnostico is not None and self._worker_diagnostico.isRunning())
+        ):
+            self._timer_monitor.start(self._intervalo_monitor_ms)
 
     def _iniciar_diagnostico_inicial(self) -> None:
         """Executa checagem leve na abertura e, se habilitado, valida COM em thread silenciosa."""
+        if self._diag_stop_event.is_set():
+            return
         self.executar(testar_com=False, assincrono=False)
         if self._auto_verificar_com:
             self._iniciar_diagnostico_com_silencioso()
 
+    def _disparar_monitor_outlook(self) -> None:
+        """Revalida em segundo plano se o Outlook Clássico abriu, respondeu ou fechou."""
+        if self._diag_stop_event.is_set() or not self._auto_verificar_com:
+            return
+        if self._bg_em_execucao or (
+            self._worker_diagnostico is not None and self._worker_diagnostico.isRunning()
+        ):
+            return
+        if (
+            self._dlg_ativo is not None
+            and shiboken6.isValid(self._dlg_ativo)
+            and self._dlg_ativo._worker_com is not None
+            and self._dlg_ativo._worker_com.isRunning()
+        ):
+            self._timer_monitor.start(self._intervalo_monitor_ms)
+            return
+        if self._pausar_monitor_fn is not None and self._pausar_monitor_fn():
+            self._timer_monitor.start(self._intervalo_monitor_ms)
+            return
+        self._iniciar_diagnostico_com_silencioso()
+
     def _iniciar_diagnostico_com_silencioso(self) -> None:
-        """Testa o Outlook em segundo plano sem iniciar o PowerPoint."""
+        """Testa o Outlook em segundo plano sem iniciar o PowerPoint nem o Outlook."""
+        if self._diag_stop_event.is_set() or self._bg_em_execucao:
+            return
+        if self._worker_diagnostico is not None and self._worker_diagnostico.isRunning():
+            return
+
+        if self._timer_monitor.isActive():
+            self._timer_monitor.stop()
+
+        self._bg_em_execucao = True
+        self._geracao_diagnostico += 1
+        geracao_atual = self._geracao_diagnostico
+
         raiz = self._raiz_dados_getter()
         pasta = self._pasta_curso_getter()
         stop_ev = self._diag_stop_event
@@ -109,6 +213,7 @@ class DiagnosticoController(QObject):
             except Exception:
                 pass
 
+            rel: Optional[RelatorioDiagnosticoAmbiente] = None
             try:
                 if stop_ev.is_set():
                     return
@@ -117,24 +222,36 @@ class DiagnosticoController(QObject):
                     pasta_curso=pasta,
                     testar_com=True,
                     iniciar_powerpoint=False,
+                    iniciar_outlook=False,
                 )
-                if not stop_ev.is_set() and shiboken6.isValid(bridge):
-                    bridge.concluido.emit(rel)
             except Exception:
-                pass
+                rel = None
             finally:
                 if com_init and pythoncom_mod is not None:
                     try:
                         pythoncom_mod.CoUninitialize()
                     except Exception:
                         pass
+                if not stop_ev.is_set() and shiboken6.isValid(bridge):
+                    bridge.concluido.emit(geracao_atual, rel)
 
-        threading.Thread(target=_tarefa_bg, daemon=True, name="diag-ambiente-com").start()
+        th = threading.Thread(target=_tarefa_bg, daemon=True, name="diag-ambiente-com")
+        self._thread_bg = th
+        th.start()
 
-    def _ao_diagnostico_silencioso_concluido(self, relatorio: RelatorioDiagnosticoAmbiente) -> None:
+    def _ao_diagnostico_silencioso_concluido(
+        self,
+        geracao: int,
+        relatorio: Optional[RelatorioDiagnosticoAmbiente],
+    ) -> None:
+        self._bg_em_execucao = False
         if self._diag_stop_event.is_set() or not shiboken6.isValid(self._parent_window):
             return
-        self.aplicar_relatorio(relatorio)
+        worker_ativo = self._worker_diagnostico is not None and self._worker_diagnostico.isRunning()
+        if relatorio is not None and geracao == self._geracao_diagnostico and not worker_ativo:
+            relatorio_final = self._preservar_powerpoint_verificado(relatorio)
+            self.aplicar_relatorio(relatorio_final, _preservar_geracao=True)
+        self._agendar_proximo_monitor()
 
     def executar(
         self,
@@ -146,6 +263,7 @@ class DiagnosticoController(QObject):
         pasta = self._pasta_curso_getter()
 
         if not assincrono:
+            preservar_gen = not testar_com and self._bg_em_execucao
             if (
                 not testar_com
                 and self.relatorio_ambiente is not None
@@ -170,11 +288,16 @@ class DiagnosticoController(QObject):
                     pasta_curso=pasta,
                     testar_com=testar_com,
                 )
-            self.aplicar_relatorio(relatorio)
+            self.aplicar_relatorio(relatorio, _preservar_geracao=preservar_gen)
             return relatorio
 
         if self._worker_diagnostico is not None and self._worker_diagnostico.isRunning():
             return None
+
+        if self._timer_monitor.isActive():
+            self._timer_monitor.stop()
+        self._geracao_diagnostico += 1
+        geracao_worker = self._geracao_diagnostico
 
         self._btn_status_ambiente.setText("Ambiente: testando Office...")
         self._btn_status_ambiente.setProperty("nivel", "CARREGANDO")
@@ -204,7 +327,8 @@ class DiagnosticoController(QObject):
                 worker.wait(1000)
             self._worker_diagnostico = None
             if estado["relatorio"] is not None:
-                self.aplicar_relatorio(estado["relatorio"])
+                if geracao_worker == self._geracao_diagnostico:
+                    self.aplicar_relatorio(estado["relatorio"])
             else:
                 self._btn_status_ambiente.setText("Ambiente: falha ao verificar")
                 self._btn_status_ambiente.setProperty("nivel", "AVISO")
@@ -212,6 +336,7 @@ class DiagnosticoController(QObject):
                 if estado["erro"]:
                     self._on_log("aviso", f"Falha no diagnóstico do ambiente: {estado['erro']}")
             worker.deleteLater()
+            self._agendar_proximo_monitor()
 
         worker.finished.connect(_finalizar_diag)
         worker.start()
@@ -228,12 +353,20 @@ class DiagnosticoController(QObject):
             parent=self._parent_window,
         )
         dlg.relatorio_atualizado.connect(self.aplicar_relatorio)
-        dlg.exec()
+        self._dlg_ativo = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._dlg_ativo = None
 
     def encerrar(self) -> None:
         """Sinaliza parada e aguarda eventual worker de diagnóstico durante fechamento da janela."""
         self._diag_stop_event.set()
         if self._timer_diagnostico.isActive():
             self._timer_diagnostico.stop()
+        if self._timer_monitor.isActive():
+            self._timer_monitor.stop()
         if self._worker_diagnostico is not None and self._worker_diagnostico.isRunning():
             self._worker_diagnostico.wait(3000)
+        if self._thread_bg is not None and self._thread_bg.is_alive():
+            self._thread_bg.join(timeout=0.5)
