@@ -97,15 +97,6 @@ def _localizar_executavel_office(nome_exe: str) -> Optional[Path]:
     return None
 
 
-def _abrir_executavel_office(exe_path: Path) -> bool:
-    """Inicia o executável do Office como processo interativo normal (sem -Embedding)."""
-    try:
-        subprocess.Popen([str(exe_path)], close_fds=True)
-        return True
-    except Exception:
-        return False
-
-
 class _PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [
         ("dwSize", wintypes.DWORD),

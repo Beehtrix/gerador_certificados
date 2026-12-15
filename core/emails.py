@@ -75,17 +75,12 @@ def conectar_outlook(on_log: Optional[Callable[[str, str], None]] = None):
     origem_msg = "Conectado ao Microsoft Outlook Clássico em execução."
     try:
         outlook = win32.GetActiveObject("Outlook.Application")
-    except Exception as exc_active:
-        processos = listar_processos_em_execucao()
-        if "outlook.exe" in processos:
-            raise RuntimeError(
-                "O Microsoft Outlook Clássico está iniciando ou aguardando confirmação de login (2FA).\n"
-                "Conclua a abertura da sua caixa de entrada no Outlook Clássico e tente novamente."
-            ) from exc_active
+    except Exception:
         try:
             outlook = win32.Dispatch("Outlook.Application")
             origem_msg = "Iniciado novo processo do Microsoft Outlook Clássico."
         except Exception as e:
+            processos = listar_processos_em_execucao()
             if novo_outlook_ativado_registro() or ("olk.exe" in processos and "outlook.exe" not in processos):
                 raise RuntimeError(
                     "Não foi possível conectar automaticamente ao Outlook Clássico porque o 'Novo Outlook' está ativo.\n"
