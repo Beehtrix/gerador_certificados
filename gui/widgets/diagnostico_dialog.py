@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -18,10 +18,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+import shiboken6
 
 from core.diagnostico import (
     RelatorioDiagnosticoAmbiente,
     StatusItemDiagnostico,
+    preservar_verificacoes_com,
     verificar_ambiente_completo,
 )
 from gui.theme import (
@@ -34,7 +36,7 @@ from gui.theme import (
     COR_TEXTO_SUAVE,
 )
 from gui.widgets.controls import repolish_widget
-from gui.workers import BaseTaskWorker
+from gui.workers import DaemonTaskWorker
 
 _LABELS_NIVEL = {
     "OK": "OK",
@@ -275,6 +277,9 @@ class DialogDiagnosticoAmbiente(QDialog):
     """Janela modal detalhada para verificar PowerPoint, Outlook Clássico, login e permissões."""
 
     relatorio_atualizado = Signal(object)
+    teste_com_iniciado = Signal()
+    teste_com_finalizado = Signal()
+    verificacao_rapida_concluida = Signal()
 
     def __init__(
         self,
@@ -282,6 +287,10 @@ class DialogDiagnosticoAmbiente(QDialog):
         raiz_dados_getter: Optional[Callable[[], Path]] = None,
         pasta_curso_getter: Optional[Callable[[], Optional[Path]]] = None,
         parent: Optional[QWidget] = None,
+        *,
+        on_relatorio_concluido: Optional[Callable[[RelatorioDiagnosticoAmbiente], None]] = None,
+        on_teste_com_finalizado: Optional[Callable[[], None]] = None,
+        worker_owner: Optional[QObject] = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Diagnóstico do Ambiente — ANM")
@@ -290,7 +299,10 @@ class DialogDiagnosticoAmbiente(QDialog):
 
         self._raiz_dados_getter = raiz_dados_getter
         self._pasta_curso_getter = pasta_curso_getter
-        self._worker_com: Optional[BaseTaskWorker] = None
+        self._on_relatorio_concluido = on_relatorio_concluido
+        self._on_teste_com_finalizado = on_teste_com_finalizado
+        self._worker_owner = worker_owner
+        self._worker_com: Optional[DaemonTaskWorker] = None
         self._relatorio = relatorio
 
         self._construir_ui()
@@ -351,12 +363,18 @@ class DialogDiagnosticoAmbiente(QDialog):
         rodape = QHBoxLayout()
         rodape.setSpacing(8)
 
-        self.btn_verificar_rapido = QPushButton("Atualizar Status")
+        self.btn_verificar_rapido = QPushButton("Atualizar Arquivos")
         self.btn_verificar_rapido.setProperty("class", "Secondary")
+        self.btn_verificar_rapido.setToolTip(
+            "Reverifica imediatamente pastas, permissões e arquivos abertos no Excel ou PowerPoint, sem acionar o Office."
+        )
         self.btn_verificar_rapido.clicked.connect(self.executar_verificacao_rapida)
 
-        self.btn_testar_com = QPushButton("Testar Conexão com Office (COM)")
+        self.btn_testar_com = QPushButton("Testar PowerPoint e Outlook")
         self.btn_testar_com.setObjectName("PrimaryButton")
+        self.btn_testar_com.setToolTip(
+            "Testa a comunicação com o Microsoft PowerPoint e valida a conta e conexão do Outlook Clássico em segundo plano."
+        )
         self.btn_testar_com.clicked.connect(self.executar_teste_com)
 
         self.btn_copiar = QPushButton("Copiar Diagnóstico")
@@ -388,7 +406,11 @@ class DialogDiagnosticoAmbiente(QDialog):
         self.lbl_badge_geral.setText(_rotulo_nivel(nivel))
         repolish_widget(self.lbl_badge_geral)
 
-        modo_txt = "Teste completo via automação COM" if relatorio.modo_completo else "Verificação rápida (Registro e processos)"
+        modo_txt = (
+            "Verificação completa do Office"
+            if relatorio.modo_completo
+            else "Verificação rápida (arquivos e programas)"
+        )
         if relatorio.qtd_erros > 0:
             resumo_txt = f"{relatorio.qtd_erros} bloqueio(s) encontrado(s) — confira as orientações abaixo"
         elif relatorio.qtd_avisos > 0:
@@ -468,11 +490,22 @@ class DialogDiagnosticoAmbiente(QDialog):
         return "  |  ".join(partes)
 
     def executar_verificacao_rapida(self) -> RelatorioDiagnosticoAmbiente:
-        """Executa checagem leve imediata (Registro + processos) e atualiza a janela."""
+        """Executa checagem leve imediata (Registro + processos) preservando validações COM ainda válidas."""
         raiz, pasta = self._obter_caminhos()
         relatorio = verificar_ambiente_completo(raiz_dados=raiz, pasta_curso=pasta, testar_com=False)
+
+        if self._relatorio is not None and self._relatorio.modo_completo:
+            relatorio = preservar_verificacoes_com(
+                self._relatorio,
+                relatorio,
+                preservar_powerpoint=True,
+                preservar_outlook=True,
+                manter_modo_completo=True,
+            )
+
         self.aplicar_relatorio(relatorio)
         self.relatorio_atualizado.emit(relatorio)
+        self.verificacao_rapida_concluida.emit()
         return relatorio
 
     def executar_teste_com(self) -> None:
@@ -486,39 +519,40 @@ class DialogDiagnosticoAmbiente(QDialog):
         self.btn_testar_com.setText("Testando PowerPoint e Outlook...")
         self.lbl_resumo_geral.setText("Executando teste de conexão com Microsoft PowerPoint e Outlook...")
 
-        worker = BaseTaskWorker(
+        worker_owner = self._worker_owner
+        on_relatorio_concluido = self._on_relatorio_concluido
+        on_teste_com_finalizado = self._on_teste_com_finalizado
+
+        def _finalizar(relatorio: Optional[RelatorioDiagnosticoAmbiente], erro: Optional[str]) -> None:
+            if shiboken6.isValid(self):
+                self._worker_com = None
+                self.btn_testar_com.setEnabled(True)
+                self.btn_verificar_rapido.setEnabled(True)
+                self.btn_testar_com.setText("Testar PowerPoint e Outlook")
+
+                if relatorio is not None:
+                    self.aplicar_relatorio(relatorio)
+                    self.relatorio_atualizado.emit(relatorio)
+                elif erro is not None:
+                    self.lbl_resumo_geral.setText(f"Falha ao executar diagnóstico: {erro}")
+
+                self.teste_com_finalizado.emit()
+            else:
+                if relatorio is not None and on_relatorio_concluido is not None:
+                    on_relatorio_concluido(relatorio)
+                if on_teste_com_finalizado is not None:
+                    on_teste_com_finalizado()
+
+        worker = DaemonTaskWorker(
             verificar_ambiente_completo,
             kwargs={"raiz_dados": raiz, "pasta_curso": pasta, "testar_com": True},
             usar_com=True,
-            suporta_cancelamento=False,
-            suporta_progresso=False,
-            suporta_log=False,
-            suporta_item_status=False,
-            parent=self,
+            on_finished=_finalizar,
+            bridge_parent=worker_owner or self,
+            name="diag-modal-com",
         )
         self._worker_com = worker
-
-        estado = {"relatorio": None, "erro": None}
-        worker.concluido.connect(lambda res: estado.__setitem__("relatorio", res))
-        worker.erro_ocorrido.connect(lambda msg: estado.__setitem__("erro", msg))
-
-        def _finalizar() -> None:
-            if worker.isRunning():
-                worker.wait(1000)
-            self._worker_com = None
-            self.btn_testar_com.setEnabled(True)
-            self.btn_verificar_rapido.setEnabled(True)
-            self.btn_testar_com.setText("Testar Conexão com Office (COM)")
-
-            if estado["relatorio"] is not None:
-                self.aplicar_relatorio(estado["relatorio"])
-                self.relatorio_atualizado.emit(estado["relatorio"])
-            elif estado["erro"] is not None:
-                self.lbl_resumo_geral.setText(f"Falha ao executar diagnóstico: {estado['erro']}")
-
-            worker.deleteLater()
-
-        worker.finished.connect(_finalizar)
+        self.teste_com_iniciado.emit()
         worker.start()
 
     def acao_copiar(self) -> None:
@@ -530,6 +564,4 @@ class DialogDiagnosticoAmbiente(QDialog):
             self.btn_copiar.setText("Diagnóstico Copiado!")
 
     def closeEvent(self, event) -> None:
-        if self._worker_com is not None and self._worker_com.isRunning():
-            self._worker_com.wait(3000)
         super().closeEvent(event)

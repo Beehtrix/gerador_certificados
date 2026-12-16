@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
             verificar_completo_fn=lambda **kw: verificar_ambiente_completo(**kw),
             verificar_recursos_fn=lambda **kw: verificar_recursos_sistema(**kw),
             auto_verificar_com=auto_verificar_com,
+            pausar_monitor_fn=lambda: self._worker_ativo is not None and self._worker_ativo.isRunning(),
         )
 
         self._atualizar_recursos_globais()
@@ -680,15 +681,43 @@ class MainWindow(QMainWindow):
 
     def _executar_diagnostico_solicitado(self, testar_com: bool = True) -> None:
         usar_com = bool(testar_com)
-        self.executar_diagnostico_ambiente(testar_com=usar_com, assincrono=usar_com)
+        if not usar_com:
+            self.executar_diagnostico_ambiente(testar_com=False, assincrono=False)
+            return
+
+        sender = self.sender()
+        if sender is getattr(self, "tab_emails", None):
+            self.executar_diagnostico_ambiente(
+                testar_com=True,
+                assincrono=True,
+                iniciar_powerpoint=False,
+                iniciar_outlook=True,
+            )
+        elif sender is getattr(self, "tab_certificados", None):
+            self.executar_diagnostico_ambiente(
+                testar_com=True,
+                assincrono=True,
+                iniciar_powerpoint=True,
+                iniciar_outlook=False,
+            )
+        else:
+            self.executar_diagnostico_ambiente(testar_com=True, assincrono=True)
 
     def executar_diagnostico_ambiente(
         self,
         testar_com: bool = False,
         assincrono: bool = False,
+        *,
+        iniciar_powerpoint: bool = True,
+        iniciar_outlook: bool = True,
     ) -> Optional[RelatorioDiagnosticoAmbiente]:
         """Executa diagnóstico leve ou completo (COM) e atualiza a interface."""
-        return self._diag_controller.executar(testar_com=testar_com, assincrono=assincrono)
+        return self._diag_controller.executar(
+            testar_com=testar_com,
+            assincrono=assincrono,
+            iniciar_powerpoint=iniciar_powerpoint,
+            iniciar_outlook=iniciar_outlook,
+        )
 
     def abrir_diagnostico_ambiente(self) -> None:
         """Abre a janela modal detalhada com instruções passo a passo e teste COM."""
