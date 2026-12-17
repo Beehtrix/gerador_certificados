@@ -15,8 +15,13 @@ from core.diagnostico.windows_utils import (
 )
 
 
-def traduzir_erro_powerpoint(exc: Exception) -> str:
-    """Converte exceções técnicas COM do Microsoft PowerPoint em mensagem clara."""
+def traduzir_erro_powerpoint(exc: Exception, *, contexto: str = "com") -> str:
+    """Converte exceções técnicas COM do Microsoft PowerPoint em mensagem clara.
+
+    contexto="com" (padrão): falha ao criar/conectar a instância COM
+    (Dispatch/CoCreateInstance), normalmente ligada a DCOM, política, EDR ou sessão.
+    contexto="arquivo": falha ao salvar ou abrir arquivo no PowerPoint.
+    """
     info = _extrair_hresult_texto(exc)
     if "-2147221005" in info or "cadeia de classe inválida" in info or "invalid class string" in info:
         return (
@@ -34,9 +39,15 @@ def traduzir_erro_powerpoint(exc: Exception) -> str:
             "• Feche janelas/alertas pendentes no PowerPoint e tente novamente."
         )
     if "acesso negado" in info or "permission" in info or "-2147024891" in info:
+        if contexto == "arquivo":
+            return (
+                "Sem permissão para salvar ou abrir arquivos no PowerPoint.\n"
+                "• Verifique se o modelo ou algum certificado PDF já está aberto e tente novamente."
+            )
         return (
-            "Sem permissão para salvar ou abrir arquivos no PowerPoint.\n"
-            "• Verifique se o modelo ou algum certificado PDF já está aberto e tente novamente."
+            "Sem permissão para iniciar a automação COM do Microsoft PowerPoint.\n"
+            "• Verifique bloqueios de DCOM, política corporativa, EDR ou execução em sessão sem permissão de automação COM.\n"
+            "• Abra o PowerPoint manualmente uma vez e tente novamente."
         )
     return (
         "Não foi possível usar o Microsoft PowerPoint para gerar os certificados.\n"
@@ -138,7 +149,7 @@ def verificar_powerpoint(testar_com: bool = False) -> StatusItemDiagnostico:
             nome="Microsoft PowerPoint",
             nivel="ERRO",
             resumo="Falha ao testar a comunicação com o Microsoft PowerPoint.",
-            orientacao=traduzir_erro_powerpoint(exc),
+            orientacao=traduzir_erro_powerpoint(exc, contexto="com"),
             detalhes={"progid_ok": progid_ok, "exe_path": str(exe_path or "")},
         )
     finally:

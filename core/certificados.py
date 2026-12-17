@@ -257,7 +257,7 @@ def _iniciar_powerpoint_com():
         return win32.Dispatch("PowerPoint.Application")
     except Exception as e:
         from core.diagnostico import traduzir_erro_powerpoint
-        raise RuntimeError(traduzir_erro_powerpoint(e)) from e
+        raise RuntimeError(traduzir_erro_powerpoint(e, contexto="com")) from e
 
 
 def _powerpoint_ocioso(ppt: Any) -> bool:
